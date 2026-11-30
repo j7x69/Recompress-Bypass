@@ -1,7 +1,7 @@
 # RecompressBypass 🚀
 
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-green.svg)](https://developer.android.com)
-[![Version](https://img.shields.io/badge/Version-1.3.0-blue.svg)](https://github.com/j7x69/Recompress-Bypass/releases)
+[![Version](https://img.shields.io/badge/Version-1.3.1-blue.svg)](https://github.com/j7x69/Recompress-Bypass/releases)
 [![Language](https://img.shields.io/badge/Language-Kotlin%20%7C%20Jetpack%20Compose-purple.svg)](https://kotlinlang.org)
 [![License](https://img.shields.io/badge/License-CC%20BY--NC%204.0-red.svg)](./LICENSE)
 
@@ -70,10 +70,10 @@ Pre-built, optimized APKs are available in the [Releases](https://github.com/j7x
 
 | Variant | Optimization | Target Architecture |
 |---|---|---|
-| **Release APK** | R8 / ProGuard Minified, ShrinkResources | `arm64-v8a` |
+| **Release APK** | R8 / ProGuard Minified, ShrinkResources, On-Demand `yt-dlp` Plugin | `arm64-v8a` (64-bit) + `armeabi-v7a` (32-bit) |
 
 Requirements:
-* **Android 8.0 (API 26)** or higher (`arm64-v8a` 64-bit).
+* **Android 8.0 (API 26)** or higher (supports both 32-bit & 64-bit ARM devices).
 * Fully compatible with Android 14, 15 & 16.
 
 ---
@@ -89,7 +89,7 @@ cd Recompress-Bypass
 # Build Release APK
 .\gradlew.bat assembleRelease
 
-# Output location: release/RecompressBypass-v1.3.0-arm64-v8a-release.apk
+# Output location: release/RecompressBypass-v1.3.1-release.apk
 ```
 
 ---

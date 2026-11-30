@@ -157,4 +157,82 @@ class VideoCompressorAndLogTest {
         assertTrue(chunks.first().contains("line=1 "))
         assertTrue(chunks.last().contains("line=120 "))
     }
+
+    @Test
+    fun ytdlpPluginManager_detectsPosixSymlinkEntriesInZipCentralDirectory() {
+        val tempZip = java.io.File.createTempFile("test_symlink_pkg", ".zip")
+        try {
+            // Tạo file ZIP thủ công chứa 1 file thường (mode 0100644) và 1 Unix Symlink (mode 0120777 = 0xA1FF)
+            val regularName = "usr/lib/libfoo.so.1.0".toByteArray(Charsets.UTF_8)
+            val regularData = "ELF_BINARY".toByteArray(Charsets.UTF_8)
+            val linkName = "usr/lib/libfoo.so".toByteArray(Charsets.UTF_8)
+            val linkTarget = "libfoo.so.1.0".toByteArray(Charsets.UTF_8)
+
+            val bos = java.io.ByteArrayOutputStream()
+            fun writeLe16(v: Int) {
+                bos.write(v and 0xFF)
+                bos.write((v ushr 8) and 0xFF)
+            }
+            fun writeLe32(v: Int) {
+                bos.write(v and 0xFF)
+                bos.write((v ushr 8) and 0xFF)
+                bos.write((v ushr 16) and 0xFF)
+                bos.write((v ushr 24) and 0xFF)
+            }
+
+            // Local Header 1 (regular)
+            val off1 = bos.size()
+            writeLe32(0x04034b50); writeLe16(20); writeLe16(0); writeLe16(0); writeLe16(0); writeLe16(0)
+            writeLe32(0); writeLe32(regularData.size); writeLe32(regularData.size)
+            writeLe16(regularName.size); writeLe16(0)
+            bos.write(regularName); bos.write(regularData)
+
+            // Local Header 2 (symlink)
+            val off2 = bos.size()
+            writeLe32(0x04034b50); writeLe16(20); writeLe16(0); writeLe16(0); writeLe16(0); writeLe16(0)
+            writeLe32(0); writeLe32(linkTarget.size); writeLe32(linkTarget.size)
+            writeLe16(linkName.size); writeLe16(0)
+            bos.write(linkName); bos.write(linkTarget)
+
+            val cdStart = bos.size()
+            // CD Entry 1 (mode 0100644 = 0x81A4)
+            writeLe32(0x02014b50); writeLe16(0x031E); writeLe16(20); writeLe16(0); writeLe16(0); writeLe16(0); writeLe16(0)
+            writeLe32(0); writeLe32(regularData.size); writeLe32(regularData.size)
+            writeLe16(regularName.size); writeLe16(0); writeLe16(0); writeLe16(0); writeLe16(0)
+            writeLe32(0x81A4 shl 16); writeLe32(off1)
+            bos.write(regularName)
+
+            // CD Entry 2 (mode 0120777 = 0xA1FF -> Unix Symlink)
+            writeLe32(0x02014b50); writeLe16(0x031E); writeLe16(20); writeLe16(0); writeLe16(0); writeLe16(0); writeLe16(0)
+            writeLe32(0); writeLe32(linkTarget.size); writeLe32(linkTarget.size)
+            writeLe16(linkName.size); writeLe16(0); writeLe16(0); writeLe16(0); writeLe16(0)
+            writeLe32(0xA1FF shl 16); writeLe32(off2)
+            bos.write(linkName)
+
+            val cdSize = bos.size() - cdStart
+            // EOCD
+            writeLe32(0x06054b50); writeLe16(0); writeLe16(0); writeLe16(2); writeLe16(2)
+            writeLe32(cdSize); writeLe32(cdStart); writeLe16(0)
+
+            tempZip.writeBytes(bos.toByteArray())
+
+            val symlinks = YtDlpPluginManager.collectUnixSymlinkEntryNames(tempZip)
+            assertEquals(setOf("usr/lib/libfoo.so"), symlinks)
+
+            // Kiểm tra luôn bộ đọc lát cắt Central Directory (Remote ZIP HTTP Range Slicer)
+            val allBytes = tempZip.readBytes()
+            val slice = YtDlpPluginManager.parseZipCentralDirectorySlice(
+                tailBytes = allBytes,
+                tailStartOffsetInArchive = 0L,
+                totalArchiveLen = allBytes.size.toLong(),
+                entryName = "usr/lib/libfoo.so.1.0"
+            )
+            assertNotNull(slice)
+            assertEquals(off1.toLong(), slice!!.localHeaderOffset)
+            assertEquals(regularData.size.toLong(), slice.compressedSize)
+            assertEquals(0, slice.compressionMethod)
+        } finally {
+            tempZip.delete()
+        }
+    }
 }

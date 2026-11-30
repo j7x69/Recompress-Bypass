@@ -16,5 +16,7 @@
         <domain includeSubdomains="true">byteoversea.com</domain>
         <domain includeSubdomains="true">discord.com</domain>
         <domain includeSubdomains="true">discordapp.com</domain>
+        <domain includeSubdomains="true">repo1.maven.org</domain>
+        <domain includeSubdomains="true">maven.apache.org</domain>
     </domain-config>
 </network-security-config>

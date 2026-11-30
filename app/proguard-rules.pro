@@ -11,6 +11,7 @@
 -keep class com.recompress.bypass.ResolvedSocialMedia { *; }
 -keep class com.recompress.bypass.DownloadedVideoOutcome { *; }
 -keep class com.recompress.bypass.YtDlpAdvancedOptions { *; }
+-keep class com.recompress.bypass.YtDlpPluginManager { *; }
 
 # Preserve youtubedl-android (yt-dlp + FFmpeg + Aria2c + Jackson JSON mappers)
 -keep class com.yausername.** { *; }

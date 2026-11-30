@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -77,6 +78,12 @@ fun VideoDownloadDialog(
     val haptic = LocalHapticFeedback.current
 
     var inputUrl by remember { mutableStateOf("") }
+    var isPluginReady by remember { mutableStateOf(YtDlpPluginManager.isPluginInstalled(context)) }
+    var isInstallingPlugin by remember { mutableStateOf(false) }
+    var pluginInstallPct by remember { mutableIntStateOf(0) }
+    var pluginInstallStage by remember { mutableStateOf("") }
+    var pluginDiskSize by remember { mutableStateOf("") }
+
     var isResolving by remember { mutableStateOf(false) }
     var isDownloading by remember { mutableStateOf(false) }
     var isUpdatingEngine by remember { mutableStateOf(false) }
@@ -96,10 +103,18 @@ fun VideoDownloadDialog(
     var downloadOutcome by remember { mutableStateOf<DownloadedVideoOutcome?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val isBusy = isResolving || isDownloading
+    val isBusy = isResolving || isDownloading || isInstallingPlugin
+    val detectedAbi = remember { YtDlpPluginManager.detectDeviceAbi(context) }
+    val estPluginMb = remember { YtDlpPluginManager.estimatedDownloadSizeMb(context) }
 
-    LaunchedEffect(Unit) {
-        ytdlpVersion = SocialVideoDownloader.getYtDlpVersion(context)
+    LaunchedEffect(isPluginReady) {
+        if (isPluginReady) {
+            ytdlpVersion = SocialVideoDownloader.getYtDlpVersion(context)
+            pluginDiskSize = YtDlpPluginManager.getInstalledDiskSizeMb(context)
+        } else {
+            ytdlpVersion = if (isVi) "Chưa tải plugin" else "Plugin not installed"
+            pluginDiskSize = ""
+        }
     }
 
     val sheetState = rememberModalBottomSheetState(
@@ -212,58 +227,281 @@ fun VideoDownloadDialog(
                     )
                 }
 
-                // Nút Cập nhật OTA yt-dlp ngay trong sheet
-                OutlinedButton(
-                    onClick = {
-                        if (!isUpdatingEngine && !isBusy) {
-                            isUpdatingEngine = true
-                            scope.launch {
-                                val upd = SocialVideoDownloader.updateYtDlpEngine(context, nightly = false)
-                                isUpdatingEngine = false
-                                ytdlpVersion = SocialVideoDownloader.getYtDlpVersion(context)
-                                upd.onSuccess { msg ->
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                }.onFailure { e ->
-                                    Toast.makeText(
-                                        context,
-                                        e.message ?: "Update failed",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                // Nút Cập nhật OTA yt-dlp & Gỡ Plugin dọn bộ nhớ khi đã cài
+                if (isPluginReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                if (!isUpdatingEngine && !isBusy) {
+                                    isUpdatingEngine = true
+                                    scope.launch {
+                                        val upd = SocialVideoDownloader.updateYtDlpEngine(context, nightly = false)
+                                        isUpdatingEngine = false
+                                        ytdlpVersion = SocialVideoDownloader.getYtDlpVersion(context)
+                                        upd.onSuccess { msg ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }.onFailure { e ->
+                                            Toast.makeText(
+                                                context,
+                                                e.message ?: "Update failed",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
                                 }
+                            },
+                            enabled = !isBusy && !isUpdatingEngine,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, appColors.borderFocus),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            if (isUpdatingEngine) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = appColors.accent
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Sync,
+                                    contentDescription = null,
+                                    tint = appColors.accentText,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (isVi) "Cập nhật lõi" else "Update",
+                                    color = appColors.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
-                    },
-                    enabled = !isBusy && !isUpdatingEngine,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, appColors.borderFocus),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    if (isUpdatingEngine) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 1.8.dp,
-                            color = appColors.accent
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Sync,
-                            contentDescription = null,
-                            tint = appColors.accentText,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isVi) "Cập nhật lõi" else "Update",
-                            color = appColors.textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+
+                        IconButton(
+                            onClick = {
+                                if (!isBusy) {
+                                    scope.launch {
+                                        YtDlpPluginManager.uninstallPlugin(context)
+                                        SocialVideoDownloader.resetInitializationState()
+                                        resolvedMedia = null
+                                        downloadOutcome = null
+                                        isPluginReady = false
+                                        val msg = if (isVi) {
+                                            "Đã gỡ gói Plugin yt-dlp để giải phóng bộ nhớ!"
+                                        } else {
+                                            "Removed yt-dlp plugin to free storage!"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, appColors.borderSubtle, RoundedCornerShape(10.dp))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = if (isVi) "Gỡ plugin" else "Uninstall plugin",
+                                tint = appColors.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+
+            // ================= ON-DEMAND PLUGIN INSTALLER CARD (KHI CHƯA CÀI PLUGIN) =================
+            if (!isPluginReady) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(appColors.surfaceElevated)
+                        .border(1.dp, appColors.accent.copy(alpha = 0.40f), RoundedCornerShape(18.dp))
+                        .padding(18.dp)
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(appColors.accentSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = null,
+                                    tint = appColors.accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isVi) {
+                                        "Cài đặt Plugin Tải Video (~$estPluginMb MB)"
+                                    } else {
+                                        "Install Downloader Plugin (~$estPluginMb MB)"
+                                    },
+                                    color = appColors.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (isVi) {
+                                        "Kiến trúc thiết bị: $detectedAbi · Chỉ tải đúng 1 lần duy nhất"
+                                    } else {
+                                        "Device ABI: $detectedAbi · One-time on-demand download"
+                                    },
+                                    color = appColors.accentText,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = if (isVi) {
+                                "Để giữ bộ cài đặt gốc siêu nhẹ (~14 MB) và chạy mượt trên cả máy 32-bit lẫn 64-bit, trọn bộ nhân Python 3.11 + FFmpeg 4K + Aria2c 16 luồng được tách thành gói Plugin tải theo nhu cầu. Bạn có thể gỡ bỏ bất cứ lúc nào."
+                            } else {
+                                "To keep the base APK ultra-light (~14 MB) for both 32-bit and 64-bit phones, Python 3.11 + FFmpeg 4K + Aria2c 16x are delivered on-demand. You can uninstall the plugin anytime."
+                            },
+                            color = appColors.textSecondary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        )
+
+                        if (errorMessage != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = errorMessage!!,
+                                color = appColors.danger,
+                                fontSize = 12.sp
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        if (isInstallingPlugin) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = pluginInstallStage,
+                                        color = appColors.textPrimary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "$pluginInstallPct%",
+                                        color = appColors.accentText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LinearProgressIndicator(
+                                    progress = { (pluginInstallPct / 100f).coerceIn(0.02f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                    color = appColors.accent,
+                                    trackColor = appColors.surfaceInput
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        activeJob?.cancel()
+                                        isInstallingPlugin = false
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(38.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, appColors.borderFocus)
+                                ) {
+                                    Text(
+                                        text = strings.compressCancelBtn,
+                                        color = appColors.textSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    errorMessage = null
+                                    isInstallingPlugin = true
+                                    pluginInstallPct = 1
+                                    pluginInstallStage = if (isVi) "Đang kết nối kho gói..." else "Connecting..."
+                                    activeJob = scope.launch {
+                                        try {
+                                            val res = YtDlpPluginManager.downloadAndInstallPlugin(context) { pct, label ->
+                                                pluginInstallPct = pct
+                                                pluginInstallStage = label
+                                            }
+                                            isInstallingPlugin = false
+                                            res.onSuccess {
+                                                isPluginReady = true
+                                                val okMsg = if (isVi) {
+                                                    "Đã cài đặt thành công bộ Plugin yt-dlp + FFmpeg + Aria2c!"
+                                                } else {
+                                                    "Successfully installed yt-dlp + FFmpeg + Aria2c plugin!"
+                                                }
+                                                Toast.makeText(context, okMsg, Toast.LENGTH_SHORT).show()
+                                            }.onFailure { err ->
+                                                errorMessage = err.message ?: "Plugin installation failed"
+                                            }
+                                        } catch (_: CancellationException) {
+                                            isInstallingPlugin = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = appColors.primaryCtaBg,
+                                    contentColor = appColors.primaryCtaContent
+                                )
+                            ) {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isVi) {
+                                        "Tải & Kích hoạt Plugin ngay (~$estPluginMb MB)"
+                                    } else {
+                                        "Download & Enable Plugin (~$estPluginMb MB)"
+                                    },
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+                return@Column
+            }
 
             // ================= URL INPUT FIELD + 1-TAP PASTE =================
             OutlinedTextField(

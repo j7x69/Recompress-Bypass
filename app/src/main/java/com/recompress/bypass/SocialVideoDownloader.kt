@@ -96,14 +96,18 @@ object SocialVideoDownloader {
         Pattern.compile("https?://[a-zA-Z0-9.-]+(?:/[^\\s\"'<>]*)?")
 
     /**
-     * Khởi tạo ngầm `YoutubeDL` + `FFmpeg` + `Aria2c` ngay khi mở app để lúc bấm tải đạt độ trễ 0ms.
+     * Khởi tạo `YoutubeDL` + `FFmpeg` + `Aria2c` sau khi gói Plugin On-Demand đã được tải về máy.
      */
     suspend fun ensureInitialized(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        if (!YtDlpPluginManager.isPluginInstalled(appCtx)) {
+            isInitialized = false
+            return@withContext false
+        }
         if (isInitialized) return@withContext true
         initMutex.withLock {
             if (isInitialized) return@withContext true
             try {
-                val appCtx = context.applicationContext
                 YoutubeDL.getInstance().init(appCtx)
                 FFmpeg.getInstance().init(appCtx)
                 Aria2c.getInstance().init(appCtx)
@@ -114,6 +118,13 @@ object SocialVideoDownloader {
                 false
             }
         }
+    }
+
+    /**
+     * Đặt lại cờ khởi tạo khi người dùng gỡ bỏ Plugin để dọn bộ nhớ.
+     */
+    fun resetInitializationState() {
+        isInitialized = false
     }
 
     /**
