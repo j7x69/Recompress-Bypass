@@ -38,6 +38,14 @@ object RustCoreBridge {
     @JvmStatic
     external fun nativeIsValidTikTokHost(host: String): Boolean
 
+    @Keep
+    @JvmStatic
+    external fun nativeIsSafePublicHttpsUrl(url: String): Boolean
+
+    @Keep
+    @JvmStatic
+    external fun nativeExtractVideoStreams(sourceUrl: String, rawPayload: String): String
+
     /**
      * Thực thi tối ưu hóa MP4 v4.6 bằng Rust Native Engine.
      * Ném ngoại lệ với thông báo rõ ràng nếu quá trình xử lý gặp lỗi.

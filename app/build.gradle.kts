@@ -21,19 +21,26 @@ android {
         applicationId = "com.recompress.bypass"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12500
-        versionName = "1.2.5"
+        versionCode = 13000
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            abiFilters += listOf("arm64-v8a")
         }
     }
     ndkVersion = "27.2.12479018"
 
     buildFeatures {
         compose = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += setOf("**/libpython.zip.so", "**/libffmpeg.zip.so", "**/libaria2c.zip.so")
+        }
     }
 
     signingConfigs {
@@ -116,6 +123,9 @@ dependencies {
     implementation("androidx.media3:media3-transformer:1.5.1")
     implementation("androidx.media3:media3-effect:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:aria2c:0.18.1")
     implementation(libs.androidx.core.ktx)
     testImplementation(libs.junit)
 }
@@ -138,20 +148,30 @@ abstract class ExportApkTask : DefaultTask() {
         val srcDir = apkSourceDir.get().asFile
         val ver = versionName.get()
 
-        val debugApk = File(srcDir, "debug/app-debug.apk")
-        if (debugApk.exists()) {
-            val destDebug = File(destDir, "RecompressBypass-v${ver}-debug.apk")
-            debugApk.copyTo(destDebug, overwrite = true)
-            val sizeMb = ((destDebug.length() * 100L) / (1024L * 1024L)) / 100.0
-            println("[RELEASE EXPORT] Copied ${debugApk.name} -> release/${destDebug.name} ($sizeMb MB)")
+        val debugDir = File(srcDir, "debug")
+        if (debugDir.exists()) {
+            val arm64Debug = File(debugDir, "app-arm64-v8a-debug.apk").takeIf { it.exists() }
+                ?: File(debugDir, "app-debug.apk").takeIf { it.exists() }
+            if (arm64Debug != null) {
+                val destArm64Debug = File(destDir, "RecompressBypass-v${ver}-arm64-v8a-debug.apk")
+                arm64Debug.copyTo(destArm64Debug, overwrite = true)
+                val sizeMb = ((destArm64Debug.length() * 100L) / (1024L * 1024L)) / 100.0
+                println("[RELEASE EXPORT] Copied ${arm64Debug.name} -> release/${destArm64Debug.name} ($sizeMb MB)")
+            }
+            File(destDir, "RecompressBypass-v${ver}-debug.apk").takeIf { it.exists() }?.delete()
         }
 
-        val releaseApk = File(srcDir, "release/app-release.apk")
-        if (releaseApk.exists()) {
-            val destRelease = File(destDir, "RecompressBypass-v${ver}-release.apk")
-            releaseApk.copyTo(destRelease, overwrite = true)
-            val sizeMb = ((destRelease.length() * 100L) / (1024L * 1024L)) / 100.0
-            println("[RELEASE EXPORT] Copied ${releaseApk.name} -> release/${destRelease.name} ($sizeMb MB)")
+        val relDir = File(srcDir, "release")
+        if (relDir.exists()) {
+            val arm64Release = File(relDir, "app-arm64-v8a-release.apk").takeIf { it.exists() }
+                ?: File(relDir, "app-release.apk").takeIf { it.exists() }
+            if (arm64Release != null) {
+                val destArm64 = File(destDir, "RecompressBypass-v${ver}-arm64-v8a-release.apk")
+                arm64Release.copyTo(destArm64, overwrite = true)
+                val sizeMb = ((destArm64.length() * 100L) / (1024L * 1024L)) / 100.0
+                println("[RELEASE EXPORT] Copied ${arm64Release.name} -> release/${destArm64.name} ($sizeMb MB)")
+            }
+            File(destDir, "RecompressBypass-v${ver}-release.apk").takeIf { it.exists() }?.delete()
         }
     }
 }
@@ -185,9 +205,7 @@ abstract class BuildRustJniTask : DefaultTask() {
         }
 
         val targets = mapOf(
-            "aarch64-linux-android" to "arm64-v8a",
-            "armv7-linux-androideabi" to "armeabi-v7a",
-            "x86_64-linux-android" to "x86_64"
+            "aarch64-linux-android" to "arm64-v8a"
         )
 
         for ((rustTarget, androidAbi) in targets) {

@@ -145,10 +145,19 @@ class Mp4BypassOptimizerTest {
         assertFalse(UpdateManager.isNewer("1.2.1", "v1.2.0"))
         assertFalse(UpdateManager.isNewer("1.2.1", "1.2.1"))
 
-        // v1.2.5 mới hơn 1.2.1
+        // v1.2.5 mới hơn 1.2.1, và v1.3.0 mới hơn 1.2.5
         assertTrue(UpdateManager.isNewer("1.2.1", "v1.2.5"))
         assertFalse(UpdateManager.isNewer("1.2.5", "v1.2.1"))
         assertFalse(UpdateManager.isNewer("1.2.5", "1.2.5"))
+        assertTrue(UpdateManager.isNewer("1.2.5", "v1.3.0"))
+        assertFalse(UpdateManager.isNewer("1.3.0", "v1.2.5"))
+        assertFalse(UpdateManager.isNewer("1.3.0", "1.3.0"))
+
+        // Level descriptions must not hardcode (~25–35%) static ranges anymore
+        val en = AppStrings.forLanguage(AppLanguage.EN)
+        val vi = AppStrings.forLanguage(AppLanguage.VI)
+        assertFalse(en.compressLevelLightDesc.contains("25–35%"))
+        assertFalse(vi.compressLevelLightDesc.contains("25–35%"))
     }
 
     @Test

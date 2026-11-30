@@ -7,6 +7,16 @@
 -keep class com.recompress.bypass.CompressedVideoRecord { *; }
 -keep class com.recompress.bypass.AppUpdateInfo { *; }
 -keep class com.recompress.bypass.RemoteNotice { *; }
+-keep class com.recompress.bypass.DownloadStreamOption { *; }
+-keep class com.recompress.bypass.ResolvedSocialMedia { *; }
+-keep class com.recompress.bypass.DownloadedVideoOutcome { *; }
+-keep class com.recompress.bypass.YtDlpAdvancedOptions { *; }
+
+# Preserve youtubedl-android (yt-dlp + FFmpeg + Aria2c + Jackson JSON mappers)
+-keep class com.yausername.** { *; }
+-dontwarn com.yausername.**
+-keep class com.fasterxml.jackson.** { *; }
+-dontwarn com.fasterxml.jackson.**
 
 # Preserve Compose Runtime
 -keep class androidx.compose.** { *; }

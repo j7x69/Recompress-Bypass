@@ -49,9 +49,9 @@ object UpdateManager {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            packageInfo.versionName ?: "1.2.5"
+            packageInfo.versionName ?: "1.3.0"
         } catch (_: Exception) {
-            "1.2.5"
+            "1.3.0"
         }
     }
 

@@ -118,7 +118,9 @@ data class VideoMetadata(
     val sizeMb: String,
     val resolution: String,
     val durationSec: String,
-    val thumbnail: Bitmap?
+    val thumbnail: Bitmap?,
+    val bitrateBps: Int = 0,
+    val fps: Double = 30.0
 )
 
 data class OptimizeProcessResult(
@@ -199,6 +201,9 @@ class MainActivity : ComponentActivity() {
             var customThemeConfig by remember {
                 mutableStateOf(AppearancePreferences.getCustomConfig(context))
             }
+            var liquidGlassSettings by remember {
+                mutableStateOf(AppearancePreferences.getLiquidGlassSettings(context))
+            }
 
             val appColors = remember(currentAppearance, customThemeConfig) {
                 ThemePalette.forAppearance(currentAppearance, customThemeConfig)
@@ -206,7 +211,8 @@ class MainActivity : ComponentActivity() {
 
             CompositionLocalProvider(
                 LocalAppColors provides appColors,
-                LocalAppLanguage provides currentLanguage
+                LocalAppLanguage provides currentLanguage,
+                LocalLiquidGlassSettings provides liquidGlassSettings
             ) {
                 MaterialTheme(
                     colorScheme = darkColorScheme(
@@ -229,6 +235,11 @@ class MainActivity : ComponentActivity() {
                         onCustomThemeConfigChange = { newCfg ->
                             customThemeConfig = newCfg
                             AppearancePreferences.saveCustomConfig(context, newCfg)
+                        },
+                        liquidGlassSettings = liquidGlassSettings,
+                        onLiquidGlassSettingsChange = { newGlass ->
+                            liquidGlassSettings = newGlass
+                            AppearancePreferences.saveLiquidGlassSettings(context, newGlass)
                         }
                     )
                 }
@@ -244,7 +255,9 @@ fun MinimalistOptimizerApp(
     currentLanguage: AppLanguage,
     onLanguageChange: (AppLanguage) -> Unit,
     customThemeConfig: CustomThemeConfig,
-    onCustomThemeConfigChange: (CustomThemeConfig) -> Unit
+    onCustomThemeConfigChange: (CustomThemeConfig) -> Unit,
+    liquidGlassSettings: LiquidGlassSettings = LiquidGlassSettings(),
+    onLiquidGlassSettingsChange: (LiquidGlassSettings) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -270,11 +283,12 @@ fun MinimalistOptimizerApp(
     var emergencyUnlock by remember { mutableStateOf(false) }
     val isActionBlocked = (remoteNotice?.blockActions == true) && !emergencyUnlock
 
-    // Quản lý các Modal Dialogs
-    var showSettingsDialog by remember { mutableStateOf(false) }
+    // Quản lý điều hướng 3 Tab & các Modal Dialogs
+    var currentTab by remember { mutableStateOf(AppMainTab.STUDIO) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
     var showAdvancedThemeDialog by remember { mutableStateOf(false) }
     var showTikTokAuditDialog by remember { mutableStateOf(false) }
+    var showDownloadDialog by remember { mutableStateOf(false) }
     var showSponsorDialog by remember { mutableStateOf(false) }
 
     var wallpaperBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -292,7 +306,7 @@ fun MinimalistOptimizerApp(
     }
 
     LaunchedEffect(Unit) {
-        // Tự động dọn dẹp các tệp tạm cũ và thumbnail mồ côi
+        // Tự động dọn dẹp các tệp tạm cũ & thumbnail mồ côi nhẹ nhàng (yt-dlp chỉ khởi tạo lazy khi mở trình tải để không gây giật lúc mở app)
         launch(Dispatchers.IO) {
             cleanLegacyTempFiles(context)
             val currentRecords = HistoryRepository.loadHistory(context)
@@ -419,9 +433,20 @@ fun MinimalistOptimizerApp(
         }
     }
 
-    run {
+    val screenBackdrop = rememberLiquidBackdropState()
+    val isLiquidTabEnabled = liquidGlassSettings.isEnabledFor(currentAppearance)
+    val cardContainerColor = if (currentAppearance == AppAppearance.CUSTOM) {
+        appColors.surface.copy(alpha = customThemeConfig.cardOpacity.coerceIn(0.45f, 0.96f))
+    } else {
+        appColors.surface
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Lớp chứa cả nền + nội dung các Tab để thanh Tab Kính Mờ ở đáy lấy mẫu làm mờ 120fps
         Box(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .captureLiquidBackdrop(screenBackdrop)
         ) {
             if (currentAppearance == AppAppearance.CUSTOM && wallpaperBitmap != null) {
                 Image(
@@ -443,626 +468,634 @@ fun MinimalistOptimizerApp(
                 )
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .systemBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-            ) {
-                // ================= TOP BAR (PRO STUDIO CLEAN) =================
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 22.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            // Chuyển Tab trực tiếp hoặc crossfade siêu ngắn không giữ 2 cây giao diện nặng cùng lúc
+            when (currentTab) {
+                AppMainTab.STUDIO -> {
                     Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp)
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp)
+                            .padding(top = 16.dp, bottom = 104.dp)
                     ) {
-                        Text(
-                            text = strings.appTitle,
-                            color = appColors.textPrimary,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.4).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = strings.appSubtitle,
-                            color = appColors.textMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Nút Settings tối giản theo tonal surface
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(appColors.surface)
-                            .clickable { showSettingsDialog = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = strings.settingsTitle,
-                            tint = appColors.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        if (availableUpdate?.hasUpdate == true) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(7.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(appColors.warning)
-                            )
-                        }
-                    }
-                }
-
-                // ================= BANNER BẢN CẬP NHẬT MỚI GITHUB RELEASE =================
-                val update = availableUpdate
-                if (update != null && update.hasUpdate) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(appColors.warningSoft)
-                            .border(
-                                1.dp,
-                                appColors.warning.copy(alpha = 0.4f),
-                                RoundedCornerShape(14.dp)
-                            )
-                            .clickable { showUpdateDialog = true }
-                            .padding(horizontal = 14.dp, vertical = 11.dp)
-                    ) {
+                        // ================= TOP HEADER (CLEAN — NO GEAR ICON) =================
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(appColors.warning.copy(alpha = 0.2f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.SystemUpdate,
-                                        contentDescription = null,
-                                        tint = appColors.warning,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = String.format(strings.newUpdateBannerTitle, update.tagName),
-                                        color = appColors.textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = String.format(strings.newUpdateBannerSub, update.apkSizeMb),
-                                        color = appColors.accentText,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = Icons.Default.CloudDownload,
-                                contentDescription = null,
-                                tint = appColors.warning,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-
-                // ================= BẢNG THÔNG BÁO TỪ XA NẾU CÓ =================
-                val notice = remoteNotice
-                // Tránh dính / trùng lặp: nếu đã có banner update ở trên và notice cũng là thông báo cập nhật (info) thì ẩn notice để tránh hiển thị 2 thông báo update cùng lúc
-                val isDuplicateUpdateNotice = (update != null && update.hasUpdate) &&
-                        (notice?.level == "info") &&
-                        (notice.title.contains("bản mới", ignoreCase = true) ||
-                         notice.title.contains("update", ignoreCase = true) ||
-                         notice.message.contains("update", ignoreCase = true))
-
-                if (notice != null && notice.active && isNoticeVisible && !isDuplicateUpdateNotice) {
-                    val noticeColor = when (notice.level) {
-                        "error", "danger" -> appColors.danger
-                        "warning" -> appColors.warning
-                        else -> appColors.accent
-                    }
-                    val noticeBg = when (notice.level) {
-                        "error", "danger" -> appColors.dangerSoft
-                        "warning" -> appColors.warningSoft
-                        else -> appColors.accentSoft
-                    }
-
-                    val displayTitle = notice.getTitleForLang(currentLanguage)
-                    val displayMessage = notice.getMessageForLang(currentLanguage)
-                    val displayActionText = notice.getActionTextForLang(currentLanguage)
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(noticeBg)
-                            .border(1.dp, noticeColor.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                            .padding(14.dp)
-                    ) {
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = when (notice.level) {
-                                        "error", "danger" -> Icons.Default.Error
-                                        "warning" -> Icons.Default.Warning
-                                        else -> Icons.Default.Info
-                                    },
-                                    contentDescription = null,
-                                    tint = noticeColor,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = displayTitle,
-                                    color = appColors.textPrimary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f)
-                                )
-
-                                if (!notice.blockActions || emergencyUnlock) {
-                                    IconButton(
-                                        onClick = {
-                                            isNoticeVisible = false
-                                            prefs.edit {
-                                                putString(
-                                                    "dismissed_notice_key",
-                                                    "${notice.title}__${notice.message}"
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.size(22.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = strings.close,
-                                            tint = appColors.textMuted,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (displayMessage.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = displayMessage,
-                                    color = appColors.textSecondary,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp
-                                )
-                            }
-
-                            // Khôi phục nút action_url khi notice có link đính kèm
-                            if (!notice.actionUrl.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Button(
-                                    onClick = {
-                                        try {
-                                            val intent =
-                                                Intent(Intent.ACTION_VIEW, notice.actionUrl.toUri())
-                                            context.startActivity(intent)
-                                        } catch (_: Exception) {
-                                            Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(36.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = noticeColor,
-                                        contentColor = if (noticeColor == appColors.warning) Color.Black else Color.White
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.OpenInBrowser,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = displayActionText,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                }
-
-                // ================= HERO ACTION: TỐI ƯU VIDEO (PRIMARY CTA) =================
-                val heroInteraction = remember { MutableInteractionSource() }
-                val heroPressed by heroInteraction.collectIsPressedAsState()
-                val heroScale by animateFloatAsState(
-                    targetValue = if (heroPressed) 0.98f else 1f,
-                    animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
-                    label = "heroScale"
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            scaleX = heroScale
-                            scaleY = heroScale
-                        }
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(appColors.surface)
-                        .clickable(
-                            interactionSource = heroInteraction,
-                            indication = ripple()
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (availableUpdate?.hasUpdate == true && !emergencyUnlock) {
-                                showUpdateDialog = true
-                            } else if (isActionBlocked) {
-                                val blockedText = remoteNotice?.let { n ->
-                                    val t = n.getTitleForLang(currentLanguage)
-                                    val m = n.getMessageForLang(currentLanguage)
-                                    if (m.isNotBlank()) "${strings.featureBlockedPrefix}: $t\n$m"
-                                    else "${strings.featureBlockedPrefix}: $t"
-                                } ?: strings.featureBlockedPrefix
-                                Toast.makeText(context, blockedText, Toast.LENGTH_LONG).show()
-                            } else {
-                                videoPicker.launch("video/*")
-                            }
-                        }
-                        .padding(20.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = strings.optCardTitle,
+                                    text = strings.appTitle,
                                     color = appColors.textPrimary,
-                                    fontSize = 19.sp,
+                                    fontSize = 22.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.3).sp
+                                    letterSpacing = (-0.4).sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = strings.optCardSub,
-                                    color = appColors.textSecondary,
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp
+                                    text = strings.appSubtitle,
+                                    color = appColors.textMuted,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(modifier = Modifier.width(14.dp))
+
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(appColors.primaryCtaBg),
+                                    .clip(CircleShape)
+                                    .background(appColors.surfaceElevated)
+                                    .border(1.dp, appColors.border, CircleShape)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "v$currentAppVersion",
+                                    color = appColors.accentText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+
+                        // ================= HIGH-CONTRAST GITHUB UPDATE BANNER =================
+                        val update = availableUpdate
+                        val noticeSolidBg = if (currentAppearance == AppAppearance.CUSTOM) {
+                            Color(0xFF0E1118).copy(alpha = 0.92f)
+                        } else {
+                            appColors.surfaceElevated
+                        }
+
+                        if (update != null && update.hasUpdate) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(noticeSolidBg)
+                                    .border(
+                                        1.dp,
+                                        appColors.warning.copy(alpha = 0.50f),
+                                        RoundedCornerShape(18.dp)
+                                    )
+                                    .clickable { showUpdateDialog = true }
+                                    .padding(horizontal = 15.dp, vertical = 13.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(appColors.warning.copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = appColors.warning,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = String.format(strings.newUpdateBannerTitle, update.tagName),
+                                                color = appColors.textPrimary,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = String.format(strings.newUpdateBannerSub, update.apkSizeMb),
+                                                color = appColors.textSecondary,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDownload,
+                                        contentDescription = null,
+                                        tint = appColors.warning,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                        }
+
+                        // ================= HIGH-CONTRAST REMOTE NOTICE CARD =================
+                        val notice = remoteNotice
+                        val isDuplicateUpdateNotice = (update != null && update.hasUpdate) &&
+                                (notice?.level == "info" || notice?.level == "warning") &&
+                                (notice.targetVersion != null ||
+                                 notice.title.contains("bản mới", ignoreCase = true) ||
+                                 notice.title.contains("cập nhật", ignoreCase = true) ||
+                                 notice.title.contains("update", ignoreCase = true))
+
+                        if (notice != null &&
+                            isNoticeVisible &&
+                            notice.shouldDisplayForVersion(currentAppVersion) &&
+                            !isDuplicateUpdateNotice
+                        ) {
+                            val noticeColor = when (notice.level) {
+                                "error", "danger" -> appColors.danger
+                                "warning" -> appColors.warning
+                                else -> appColors.accent
+                            }
+
+                            val displayTitle = notice.getTitleForLang(currentLanguage)
+                            val displayMessage = notice.getMessageForLang(currentLanguage)
+                            val displayActionText = notice.getActionTextForLang(currentLanguage)
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(noticeSolidBg)
+                                    .border(
+                                        1.dp,
+                                        noticeColor.copy(alpha = 0.48f),
+                                        RoundedCornerShape(18.dp)
+                                    )
+                                    .padding(15.dp)
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(noticeColor.copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = when (notice.level) {
+                                                    "error", "danger" -> Icons.Default.Error
+                                                    "warning" -> Icons.Default.Warning
+                                                    else -> Icons.Default.Info
+                                                },
+                                                contentDescription = null,
+                                                tint = noticeColor,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = displayTitle,
+                                            color = appColors.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+
+                                        if (!notice.blockActions || emergencyUnlock) {
+                                            IconButton(
+                                                onClick = {
+                                                    isNoticeVisible = false
+                                                    prefs.edit {
+                                                        putString(
+                                                            "dismissed_notice_key",
+                                                            "${notice.title}__${notice.message}"
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.size(26.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = strings.close,
+                                                    tint = appColors.textMuted,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (displayMessage.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = displayMessage,
+                                            color = appColors.textSecondary,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 18.sp
+                                        )
+                                    }
+
+                                    if (!notice.actionUrl.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Button(
+                                            onClick = {
+                                                openSafeNoticeUrl(context, notice.actionUrl, strings)
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(40.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = noticeColor,
+                                                contentColor = if (noticeColor == appColors.warning) Color(0xFF09090B) else Color.White
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.OpenInBrowser,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = displayActionText,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                        }
+
+                        // ================= HERO ACTION: OPTIMIZE VIDEO (PRIMARY CTA — CORNER RIM) =================
+                        val heroInteraction = remember { MutableInteractionSource() }
+                        val heroPressed by heroInteraction.collectIsPressedAsState()
+                        val heroScale by animateFloatAsState(
+                            targetValue = if (heroPressed) 0.982f else 1f,
+                            animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
+                            label = "heroScale"
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = heroScale
+                                    scaleY = heroScale
+                                }
+                                .studioGlassCard(
+                                    glassHighlightEnabled = isLiquidTabEnabled,
+                                    shape = RoundedCornerShape(26.dp),
+                                    containerColor = cardContainerColor,
+                                    borderAccent = appColors.accent
+                                )
+                                .clickable(
+                                    interactionSource = heroInteraction,
+                                    indication = ripple()
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (availableUpdate?.hasUpdate == true && !emergencyUnlock) {
+                                        showUpdateDialog = true
+                                    } else if (isActionBlocked) {
+                                        val blockedText = remoteNotice?.let { n ->
+                                            val t = n.getTitleForLang(currentLanguage)
+                                            val m = n.getMessageForLang(currentLanguage)
+                                            if (m.isNotBlank()) "${strings.featureBlockedPrefix}: $t\n$m"
+                                            else "${strings.featureBlockedPrefix}: $t"
+                                        } ?: strings.featureBlockedPrefix
+                                        Toast.makeText(context, blockedText, Toast.LENGTH_LONG).show()
+                                    } else {
+                                        videoPicker.launch("video/*")
+                                    }
+                                }
+                                .padding(22.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = strings.optCardTitle,
+                                        color = appColors.textPrimary,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.3).sp
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = strings.optCardSub,
+                                        color = appColors.textSecondary,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(appColors.primaryCtaBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = strings.optCardTitle,
+                                        tint = appColors.primaryCtaContent,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // ================= QUICK ACTION: UPLOAD TIKTOK STUDIO =================
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .studioGlassCard(
+                                    glassHighlightEnabled = isLiquidTabEnabled,
+                                    shape = RoundedCornerShape(18.dp),
+                                    containerColor = cardContainerColor,
+                                    borderAccent = appColors.success
+                                )
+                                .clickable { openTikTokStudioInBrowser(context, strings) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(appColors.successSoft),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = strings.optCardTitle,
-                                    tint = appColors.primaryCtaContent,
-                                    modifier = Modifier.size(24.dp)
+                                    imageVector = Icons.Default.Upload,
+                                    contentDescription = strings.uploadCardTitle,
+                                    tint = appColors.success,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.uploadCardTitle,
+                                    color = appColors.textPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = strings.uploadCardSub,
+                                    color = appColors.textMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = appColors.textMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(26.dp))
+
+                        // ================= RECENT PROJECTS (9:16 PORTRAIT CARDS) =================
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.recentProjects,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = appColors.textPrimary,
+                                letterSpacing = (-0.2).sp
+                            )
+                            if (historyList.isNotEmpty()) {
+                                Text(
+                                    text = "${historyList.size}",
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = appColors.textMuted
                                 )
                             }
                         }
-                    }
-                }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // ================= 2 CÔNG CỤ PHỤ (COMPACT UTILITY ROW) =================
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Đăng TikTok Studio
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(appColors.surface)
-                            .clickable {
-                                openTikTokStudioInBrowser(context, strings)
+                        if (historyList.isEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .studioGlassCard(
+                                        glassHighlightEnabled = isLiquidTabEnabled,
+                                        shape = RoundedCornerShape(18.dp),
+                                        containerColor = cardContainerColor,
+                                        borderAccent = appColors.border
+                                    )
+                                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Movie,
+                                    contentDescription = null,
+                                    tint = appColors.textMuted.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = strings.noVideosYet,
+                                    color = appColors.textMuted,
+                                    fontSize = 13.sp
+                                )
                             }
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(appColors.surfaceElevated),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Upload,
-                                contentDescription = strings.uploadCardTitle,
-                                tint = appColors.success,
-                                modifier = Modifier.size(19.dp)
-                            )
+                        } else {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(historyList) { item ->
+                                    AmoledHistoryVideoCard(
+                                        record = item,
+                                        onClick = { selectedHistoryRecord = item }
+                                    )
+                                }
+                            }
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.uploadCardTitle,
-                                color = appColors.textPrimary,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = strings.uploadCardSub,
-                                color = appColors.textMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
 
-                    // Soi Link TikTok
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(appColors.surface)
-                            .clickable { showTikTokAuditDialog = true }
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(appColors.surfaceElevated),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = appColors.accent,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (currentLanguage == AppLanguage.EN) "Inspect link" else "Soi link",
-                                color = appColors.textPrimary,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (currentLanguage == AppLanguage.EN) "Bitrate · FPS" else "Bitrate · FPS",
-                                color = appColors.textMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+                        Spacer(modifier = Modifier.height(26.dp))
 
-                Spacer(modifier = Modifier.height(26.dp))
-
-                // ================= DỰ ÁN GẦN ĐÂY (9:16 PORTRAIT CARDS) =================
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = strings.recentProjects,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = appColors.textPrimary,
-                        letterSpacing = (-0.2).sp
-                    )
-                    if (historyList.isNotEmpty()) {
+                        // ================= STUDIO PRO TIPS SHELF =================
                         Text(
-                            text = "${historyList.size}",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = appColors.textMuted
+                            text = strings.tipsSectionTitle,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = appColors.textPrimary,
+                            letterSpacing = (-0.2).sp,
+                            modifier = Modifier.padding(bottom = 12.dp)
                         )
-                    }
-                }
 
-                if (historyList.isEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(appColors.surface)
-                            .padding(horizontal = 16.dp, vertical = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Movie,
-                            contentDescription = null,
-                            tint = appColors.textMuted.copy(alpha = 0.55f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = strings.noVideosYet,
-                            color = appColors.textMuted,
-                            fontSize = 13.sp
-                        )
-                    }
-                } else {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(historyList) { item ->
-                            AmoledHistoryVideoCard(
-                                record = item,
-                                onClick = { selectedHistoryRecord = item }
-                            )
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(strings.tips) { (tipTitle, tipBody) ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(236.dp)
+                                        .studioGlassCard(
+                                            glassHighlightEnabled = isLiquidTabEnabled,
+                                            shape = RoundedCornerShape(16.dp),
+                                            containerColor = cardContainerColor,
+                                            borderAccent = appColors.accent
+                                        )
+                                        .padding(14.dp)
+                                ) {
+                                    Text(
+                                        text = tipTitle,
+                                        color = appColors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Text(
+                                        text = tipBody,
+                                        color = appColors.textMuted,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 16.sp,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // ================= NÚT NÉN VIDEO (DƯỚI THANH RECENT PROJECTS) =================
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(appColors.surface)
-                        .clickable {
+                AppMainTab.TOOLS -> {
+                    ToolsTabScreen(
+                        strings = strings,
+                        glassHighlightEnabled = isLiquidTabEnabled,
+                        cardContainerColor = cardContainerColor,
+                        onOpenDownloader = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (availableUpdate?.hasUpdate == true && !emergencyUnlock) {
                                 showUpdateDialog = true
                             } else if (isActionBlocked) {
-                                val blockedText = remoteNotice?.let { n ->
-                                    val t = n.getTitleForLang(currentLanguage)
-                                    val m = n.getMessageForLang(currentLanguage)
-                                    if (m.isNotBlank()) "${strings.featureBlockedPrefix}: $t\n$m"
-                                    else "${strings.featureBlockedPrefix}: $t"
-                                } ?: strings.featureBlockedPrefix
-                                Toast.makeText(context, blockedText, Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, strings.featureBlockedPrefix, Toast.LENGTH_LONG).show()
+                            } else {
+                                showDownloadDialog = true
+                            }
+                        },
+                        onOpenCompressor = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (availableUpdate?.hasUpdate == true && !emergencyUnlock) {
+                                showUpdateDialog = true
+                            } else if (isActionBlocked) {
+                                Toast.makeText(context, strings.featureBlockedPrefix, Toast.LENGTH_LONG).show()
                             } else {
                                 compressDialogInitialMeta = null
                                 compressDialogChained = false
                                 showCompressDialog = true
                             }
+                        },
+                        onOpenInspector = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showTikTokAuditDialog = true
                         }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(appColors.surfaceElevated),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Compress,
-                            contentDescription = strings.compressCardTitle,
-                            tint = appColors.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = strings.compressCardTitle,
-                            color = appColors.textPrimary,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = strings.compressCardSub,
-                            color = appColors.textMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = appColors.textMuted,
-                        modifier = Modifier.size(20.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                AppMainTab.SETTINGS -> {
+                    SettingsTabScreen(
+                        currentAppVersion = currentAppVersion,
+                        availableUpdate = availableUpdate,
+                        isCheckingUpdate = isCheckingUpdate,
+                        currentAppearance = currentAppearance,
+                        currentLanguage = currentLanguage,
+                        liquidGlassSettings = liquidGlassSettings,
+                        onLiquidGlassSettingsChange = onLiquidGlassSettingsChange,
+                        glassHighlightEnabled = isLiquidTabEnabled,
+                        cardContainerColor = cardContainerColor,
+                        emergencyUnlock = emergencyUnlock,
+                        onEmergencyUnlockChange = { emergencyUnlock = it },
+                        onAppearanceSelect = onAppearanceChange,
+                        onLanguageChange = onLanguageChange,
+                        onCheckUpdate = {
+                            if (!isCheckingUpdate) {
+                                isCheckingUpdate = true
+                                scope.launch {
+                                    val update = UpdateManager.checkUpdate(context)
+                                    isCheckingUpdate = false
+                                    if (update != null && update.hasUpdate) {
+                                        availableUpdate = update
+                                        showUpdateDialog = true
+                                    } else {
+                                        val msg = if (currentLanguage == AppLanguage.EN) {
+                                            "Using the latest version (v$currentAppVersion)"
+                                        } else {
+                                            "Đang dùng phiên bản mới nhất (v$currentAppVersion)"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                        onOpenUpdateDialog = { showUpdateDialog = true },
+                        onOpenAdvancedTheme = { showAdvancedThemeDialog = true }
+                    )
+                }
             }
         }
+
+        // ================= FLOATING FROSTED GLASS 3-TAB BAR (CORNER RIM — NO EXTRA ROUND BUTTON!) =================
+        LiquidBottomTabBar(
+            currentTab = currentTab,
+            onSelectTab = { currentTab = it },
+            backdrop = screenBackdrop,
+            liquidEnabled = isLiquidTabEnabled,
+            blurStrength = liquidGlassSettings.blurStrength,
+            hasUpdateBadge = availableUpdate?.hasUpdate == true,
+            studioLabel = strings.tabStudio,
+            toolsLabel = strings.tabTools,
+            settingsLabel = strings.tabSettings,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 
-    // ================= MODAL CÀI ĐẶT & GIỚI THIỆU (BÁNH RĂNG) =================
-    if (showSettingsDialog) {
-        AppSettingsDialog(
-            currentAppVersion = currentAppVersion,
-            availableUpdate = availableUpdate,
-            isCheckingUpdate = isCheckingUpdate,
-            currentAppearance = currentAppearance,
-            currentLanguage = currentLanguage,
-            emergencyUnlock = emergencyUnlock,
-            onEmergencyUnlockChange = { emergencyUnlock = it },
-            onAppearanceSelect = onAppearanceChange,
-            onLanguageChange = onLanguageChange,
-            onCheckUpdate = {
-                if (!isCheckingUpdate) {
-                    isCheckingUpdate = true
-                    scope.launch {
-                        val update = UpdateManager.checkUpdate(context)
-                        isCheckingUpdate = false
-                        if (update != null && update.hasUpdate) {
-                            availableUpdate = update
-                            showUpdateDialog = true
-                        } else {
-                            val msg = if (currentLanguage == AppLanguage.EN) {
-                                "Using the latest version (v$currentAppVersion)"
-                            } else {
-                                "Đang dùng phiên bản mới nhất (v$currentAppVersion)"
-                            }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        }
+    // ================= MODAL TẢI VIDEO ĐA NỀN TẢNG (KHÔNG LOGO) =================
+    if (showDownloadDialog) {
+        VideoDownloadDialog(
+            strings = strings,
+            onDismiss = { showDownloadDialog = false },
+            onOptimizeDownloadedUri = { savedUri ->
+                showDownloadDialog = false
+                currentTab = AppMainTab.STUDIO
+                scope.launch {
+                    val savedMeta = extractVideoMetadata(context, savedUri)
+                    if (savedMeta.sizeBytes >= VideoCompressor.LARGE_VIDEO_THRESHOLD_BYTES) {
+                        pendingLargeVideoMeta = savedMeta
+                    } else {
+                        startOptimizeFlow(savedMeta)
                     }
                 }
-            },
-            onOpenUpdateDialog = {
-                showUpdateDialog = true
-            },
-            onOpenAdvancedTheme = {
-                showAdvancedThemeDialog = true
-            },
-            onDismiss = { showSettingsDialog = false }
+            }
         )
     }
 
@@ -1288,460 +1321,851 @@ fun AmoledHistoryVideoCard(
     }
 }
 
-// ================= BOTTOM SHEET CÀI ĐẶT & GIỚI THIỆU =================
-@OptIn(ExperimentalMaterial3Api::class)
+// ================= TAB 2: BỘ CÔNG CỤ VIDEO (DOWNLOAD · COMPRESS · INSPECT) =================
 @Composable
-fun AppSettingsDialog(
+fun ToolsTabScreen(
+    strings: AppStringsData,
+    glassHighlightEnabled: Boolean,
+    cardContainerColor: Color,
+    onOpenDownloader: () -> Unit,
+    onOpenCompressor: () -> Unit,
+    onOpenInspector: () -> Unit
+) {
+    val appColors = LocalAppColors.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 16.dp, bottom = 104.dp)
+    ) {
+        Text(
+            text = strings.toolsHeaderTitle,
+            color = appColors.textPrimary,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = strings.toolsHeaderSubtitle,
+            color = appColors.textMuted,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp
+        )
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // TOOL 1: TẢI VIDEO ĐA NỀN TẢNG (NO WATERMARK)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .studioGlassCard(
+                    glassHighlightEnabled = glassHighlightEnabled,
+                    shape = RoundedCornerShape(22.dp),
+                    containerColor = cardContainerColor,
+                    borderAccent = appColors.accent
+                )
+                .clickable(onClick = onOpenDownloader)
+                .padding(18.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(appColors.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudDownload,
+                        contentDescription = strings.downloadCardTitle,
+                        tint = appColors.accent,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = strings.downloadCardTitle,
+                            color = appColors.textPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.downloadCardBadge,
+                            color = appColors.accentText,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(appColors.accentSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = strings.downloadCardSub,
+                        color = appColors.textSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = appColors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // TOOL 2: NÉN VIDEO GIỮ NÉT (HIGH-PROFILE VBR)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .studioGlassCard(
+                    glassHighlightEnabled = glassHighlightEnabled,
+                    shape = RoundedCornerShape(22.dp),
+                    containerColor = cardContainerColor,
+                    borderAccent = appColors.success
+                )
+                .clickable(onClick = onOpenCompressor)
+                .padding(18.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(appColors.successSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Compress,
+                        contentDescription = strings.compressCardTitle,
+                        tint = appColors.success,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = strings.compressCardTitle,
+                            color = appColors.textPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.compressCardBadge,
+                            color = appColors.success,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(appColors.successSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = strings.compressCardSub,
+                        color = appColors.textSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = appColors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // TOOL 3: SOI LINK & CHẨN ĐOÁN TIKTOK
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .studioGlassCard(
+                    glassHighlightEnabled = glassHighlightEnabled,
+                    shape = RoundedCornerShape(22.dp),
+                    containerColor = cardContainerColor,
+                    borderAccent = appColors.warning
+                )
+                .clickable(onClick = onOpenInspector)
+                .padding(18.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(appColors.warningSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = strings.inspectCardTitle,
+                        tint = appColors.warning,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = strings.inspectCardTitle,
+                            color = appColors.textPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.inspectCardBadge,
+                            color = appColors.warning,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(appColors.warningSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = strings.inspectCardSub,
+                        color = appColors.textSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = appColors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+// ================= TAB 3: CÀI ĐẶT (1. GITHUB -> 2. NGÔN NGỮ -> 3. GIAO DIỆN & KÍNH MỜ -> 4. PHIÊN BẢN) =================
+@Composable
+fun SettingsTabScreen(
     currentAppVersion: String,
     availableUpdate: AppUpdateInfo?,
     isCheckingUpdate: Boolean,
     currentAppearance: AppAppearance,
     currentLanguage: AppLanguage,
+    liquidGlassSettings: LiquidGlassSettings,
+    onLiquidGlassSettingsChange: (LiquidGlassSettings) -> Unit,
+    glassHighlightEnabled: Boolean,
+    cardContainerColor: Color,
     emergencyUnlock: Boolean,
     onEmergencyUnlockChange: (Boolean) -> Unit,
     onAppearanceSelect: (AppAppearance) -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
     onCheckUpdate: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
-    onOpenAdvancedTheme: () -> Unit,
-    onDismiss: () -> Unit
+    onOpenAdvancedTheme: () -> Unit
 ) {
     val context = LocalContext.current
     val appColors = LocalAppColors.current
+    val haptic = LocalHapticFeedback.current
     val strings = AppStrings.forLanguage(currentLanguage)
     var versionTapCount by remember { mutableIntStateOf(0) }
     val githubRepoUrl = "https://github.com/j7x69/Recompress-Bypass"
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = appColors.dialogSurface,
-        scrimColor = Color.Black.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(color = appColors.textMuted.copy(alpha = 0.35f))
-        }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 16.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Header
+        Column(modifier = Modifier.padding(bottom = 4.dp)) {
+            Text(
+                text = strings.settingsTitle,
+                color = appColors.textPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = strings.settingsSubtitle,
+                color = appColors.textMuted,
+                fontSize = 12.5.sp
+            )
+        }
+
+        // CARD 1 (TRÊN CÙNG): GITHUB TÁC GIẢ & SPONSOR
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp)
+                .studioGlassCard(
+                    glassHighlightEnabled = glassHighlightEnabled,
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = cardContainerColor,
+                    borderAccent = appColors.accent
+                )
+                .padding(16.dp)
         ) {
             Column {
-                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = null,
+                            tint = appColors.accentText,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = strings.authorGithub,
+                            color = appColors.textPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "@j7x69",
+                        color = appColors.accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = strings.settingsTitle,
-                    color = appColors.textPrimary,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp
+                    text = "github.com/j7x69/Recompress-Bypass",
+                    color = appColors.textMuted,
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, githubRepoUrl.toUri())
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.height(36.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
+                        border = BorderStroke(1.dp, appColors.borderFocus),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(strings.openGithub, fontSize = 11.sp, maxLines = 1)
+                    }
 
-                LazyColumn(
+                    OutlinedButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("GitHub Repo", githubRepoUrl))
+                            Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.height(36.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textSecondary),
+                        border = BorderStroke(1.dp, appColors.borderSubtle),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(12.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(strings.copy, fontSize = 11.sp, maxLines = 1)
+                    }
+
+                    val sponsorPink = Color(0xFFEA4AAA)
+                    Button(
+                        onClick = {
+                            SponsorPromptManager.markSponsorClicked(context)
+                            try {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    SponsorPromptManager.GITHUB_SPONSOR_URL.toUri()
+                                )
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.height(36.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = sponsorPink.copy(alpha = 0.16f),
+                            contentColor = sponsorPink
+                        ),
+                        border = BorderStroke(1.dp, sponsorPink.copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Default.Favorite, contentDescription = null, tint = sponsorPink, modifier = Modifier.size(12.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(strings.sponsorMeBtn, color = sponsorPink, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // CARD 2 (THỨ 2): NGÔN NGỮ (LANGUAGE)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .studioGlassCard(
+                    glassHighlightEnabled = glassHighlightEnabled,
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = cardContainerColor,
+                    borderAccent = appColors.accent
+                )
+                .padding(16.dp)
+        ) {
+            Column {
+                Text(
+                    text = strings.languageTitle,
+                    color = appColors.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = strings.languageDesc,
+                    color = appColors.textMuted,
+                    fontSize = 11.5.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                AppLanguage.entries.forEach { langItem ->
+                    val isSelected = (currentLanguage == langItem)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) appColors.accentSoft else Color.Transparent)
+                            .clickable { onLanguageChange(langItem) }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = langItem.nativeName,
+                                color = if (isSelected) appColors.accentText else appColors.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            Text(
+                                text = langItem.title,
+                                color = appColors.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = appColors.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+            }
+        }
+
+        // CARD 3 (THỨ 3): CHẾ ĐỘ GIAO DIỆN + GỘP CHỈNH ĐỘ MỜ KÍNH & VIỀN SÁNG GÓC
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .studioGlassCard(
+                    glassHighlightEnabled = glassHighlightEnabled,
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = cardContainerColor,
+                    borderAccent = appColors.accent
+                )
+                .padding(16.dp)
+        ) {
+            Column {
+                Text(
+                    text = strings.appearanceTitle,
+                    color = appColors.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = strings.appearanceDesc,
+                    color = appColors.textMuted,
+                    fontSize = 11.5.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                AppAppearance.entries.forEach { appItem ->
+                    val isSelected = (currentAppearance == appItem)
+                    val title = when (appItem) {
+                        AppAppearance.AMOLED -> strings.amoledTitle
+                        AppAppearance.MIDNIGHT -> strings.midnightTitle
+                        AppAppearance.CHARCOAL -> strings.charcoalTitle
+                        AppAppearance.CYBERPUNK -> strings.cyberpunkTitle
+                        AppAppearance.EMERALD -> strings.emeraldTitle
+                        AppAppearance.CUSTOM -> strings.customWallpaperTitle
+                    }
+                    val desc = when (appItem) {
+                        AppAppearance.AMOLED -> strings.amoledDesc
+                        AppAppearance.MIDNIGHT -> strings.midnightDesc
+                        AppAppearance.CHARCOAL -> strings.charcoalDesc
+                        AppAppearance.CYBERPUNK -> strings.cyberpunkDesc
+                        AppAppearance.EMERALD -> strings.emeraldDesc
+                        AppAppearance.CUSTOM -> strings.customWallpaperDesc
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) appColors.accentSoft else Color.Transparent)
+                            .clickable {
+                                onAppearanceSelect(appItem)
+                                if (appItem == AppAppearance.CUSTOM) {
+                                    onOpenAdvancedTheme()
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = title,
+                                color = if (isSelected) appColors.accentText else appColors.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            Text(
+                                text = desc,
+                                color = appColors.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = appColors.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onOpenAdvancedTheme,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 520.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .height(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = appColors.accentSoft),
+                    border = BorderStroke(1.dp, appColors.accent.copy(alpha = 0.5f))
                 ) {
-                    // CARD 1: GitHub Của Tác Giả
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(appColors.surfaceElevated)
-                                .border(1.dp, appColors.borderSubtle, RoundedCornerShape(14.dp))
-                                .padding(12.dp)
-                        ) {
-                            Column {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.Public,
-                                            contentDescription = null,
-                                            tint = appColors.accentText,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = strings.authorGithub,
-                                            color = appColors.textPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Text(
-                                        text = "@j7x69",
-                                        color = appColors.accent,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "github.com/j7x69/Recompress-Bypass",
-                                    color = appColors.textMuted,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            try {
-                                                val intent = Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    githubRepoUrl.toUri()
-                                                )
-                                                context.startActivity(intent)
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        modifier = Modifier.height(32.dp),
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
-                                        border = BorderStroke(1.dp, appColors.borderFocus),
-                                        contentPadding = PaddingValues(horizontal = 9.dp)
-                                    ) {
-                                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(13.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(strings.openGithub, fontSize = 10.5.sp, maxLines = 1)
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("GitHub Repo", githubRepoUrl))
-                                            Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
-                                        },
-                                        modifier = Modifier.height(32.dp),
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textSecondary),
-                                        border = BorderStroke(1.dp, appColors.borderSubtle),
-                                        contentPadding = PaddingValues(horizontal = 9.dp)
-                                    ) {
-                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(12.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(strings.copy, fontSize = 10.5.sp, maxLines = 1)
-                                    }
-
-                                    val sponsorPink = Color(0xFFEA4AAA)
-                                    Button(
-                                        onClick = {
-                                            SponsorPromptManager.markSponsorClicked(context)
-                                            try {
-                                                val intent = Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    SponsorPromptManager.GITHUB_SPONSOR_URL.toUri()
-                                                )
-                                                context.startActivity(intent)
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        modifier = Modifier.height(32.dp),
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = sponsorPink.copy(alpha = 0.16f),
-                                            contentColor = sponsorPink
-                                        ),
-                                        border = BorderStroke(1.dp, sponsorPink.copy(alpha = 0.65f)),
-                                        contentPadding = PaddingValues(horizontal = 9.dp)
-                                    ) {
-                                        Icon(Icons.Default.Favorite, contentDescription = null, tint = sponsorPink, modifier = Modifier.size(12.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(strings.sponsorMeBtn, color = sponsorPink, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // CARD 2: Phiên Bản Ứng Dụng & Cập Nhật
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(appColors.surfaceElevated)
-                                .border(1.dp, appColors.borderSubtle, RoundedCornerShape(14.dp))
-                                .padding(12.dp)
-                        ) {
-                            Column {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(
-                                        modifier = Modifier.clickable {
-                                            versionTapCount++
-                                            if (versionTapCount >= 5 && !emergencyUnlock) {
-                                                onEmergencyUnlockChange(true)
-                                                val unlockMsg = if (currentLanguage == AppLanguage.EN) {
-                                                    "🔓 Emergency maintenance mode unlocked!"
-                                                } else {
-                                                    "🔓 Đã mở khóa bảo trì khẩn cấp!"
-                                                }
-                                                Toast.makeText(context, unlockMsg, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    ) {
-                                        Text(
-                                            text = strings.appVersion,
-                                            color = appColors.textPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = String.format(strings.currentVersion, currentAppVersion),
-                                            color = appColors.textMuted,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-
-                                    if (availableUpdate != null && availableUpdate.hasUpdate) {
-                                        Button(
-                                            onClick = onOpenUpdateDialog,
-                                            shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = appColors.warning),
-                                            contentPadding = PaddingValues(horizontal = 8.dp),
-                                            modifier = Modifier.height(30.dp)
-                                        ) {
-                                            Text(strings.newUpdateBadge, color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    } else {
-                                        OutlinedButton(
-                                            onClick = onCheckUpdate,
-                                            shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
-                                            border = BorderStroke(1.dp, appColors.borderFocus),
-                                            contentPadding = PaddingValues(horizontal = 8.dp),
-                                            modifier = Modifier.height(30.dp)
-                                        ) {
-                                            if (isCheckingUpdate) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(11.dp),
-                                                    strokeWidth = 1.5.dp,
-                                                    color = appColors.accent
-                                                )
-                                            } else {
-                                                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(12.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(strings.checkUpdate, fontSize = 11.sp)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // CARD 3: Cài đặt Ngôn Ngữ (Language Selection)
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(appColors.surfaceElevated)
-                                .border(1.dp, appColors.borderSubtle, RoundedCornerShape(14.dp))
-                                .padding(12.dp)
-                        ) {
-                            Column {
-                                Text(
-                                    text = strings.languageTitle,
-                                    color = appColors.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = strings.languageDesc,
-                                    color = appColors.textMuted,
-                                    fontSize = 11.sp
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                AppLanguage.entries.forEach { langItem ->
-                                    val isSelected = (currentLanguage == langItem)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (isSelected) appColors.accentSoft else Color.Transparent)
-                                            .clickable { onLanguageChange(langItem) }
-                                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column {
-                                            Text(
-                                                text = langItem.nativeName,
-                                                color = if (isSelected) appColors.accentText else appColors.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                            Text(
-                                                text = langItem.title,
-                                                color = appColors.textMuted,
-                                                fontSize = 10.sp
-                                            )
-                                        }
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = appColors.accent,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    // CARD 4: Chế độ Giao diện (Appearance)
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(appColors.surfaceElevated)
-                                .border(1.dp, appColors.borderSubtle, RoundedCornerShape(14.dp))
-                                .padding(12.dp)
-                        ) {
-                            Column {
-                                Text(
-                                    text = strings.appearanceTitle,
-                                    color = appColors.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = strings.appearanceDesc,
-                                    color = appColors.textMuted,
-                                    fontSize = 11.sp
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                AppAppearance.entries.forEach { appItem ->
-                                    val isSelected = (currentAppearance == appItem)
-                                    val title = when (appItem) {
-                                        AppAppearance.AMOLED -> strings.amoledTitle
-                                        AppAppearance.MIDNIGHT -> strings.midnightTitle
-                                        AppAppearance.CHARCOAL -> strings.charcoalTitle
-                                        AppAppearance.CYBERPUNK -> strings.cyberpunkTitle
-                                        AppAppearance.EMERALD -> strings.emeraldTitle
-                                        AppAppearance.CUSTOM -> strings.customWallpaperTitle
-                                    }
-                                    val desc = when (appItem) {
-                                        AppAppearance.AMOLED -> strings.amoledDesc
-                                        AppAppearance.MIDNIGHT -> strings.midnightDesc
-                                        AppAppearance.CHARCOAL -> strings.charcoalDesc
-                                        AppAppearance.CYBERPUNK -> strings.cyberpunkDesc
-                                        AppAppearance.EMERALD -> strings.emeraldDesc
-                                        AppAppearance.CUSTOM -> strings.customWallpaperDesc
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (isSelected) appColors.accentSoft else Color.Transparent)
-                                            .clickable {
-                                                onAppearanceSelect(appItem)
-                                                if (appItem == AppAppearance.CUSTOM) {
-                                                    onOpenAdvancedTheme()
-                                                }
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(end = 8.dp)
-                                        ) {
-                                            Text(
-                                                text = title,
-                                                color = if (isSelected) appColors.accentText else appColors.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                            Text(
-                                                text = desc,
-                                                color = appColors.textMuted,
-                                                fontSize = 10.sp
-                                            )
-                                        }
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = appColors.accent,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                }
-
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Button(
-                                    onClick = onOpenAdvancedTheme,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(38.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = appColors.accentSoft),
-                                    border = BorderStroke(1.dp, appColors.accent.copy(alpha = 0.5f))
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.Tune, contentDescription = null, tint = appColors.accent, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = strings.advancedThemeBtn,
-                                            color = appColors.accentText,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Tune, contentDescription = null, tint = appColors.accent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.advancedThemeBtn,
+                            color = appColors.accentText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                // --- PHẦN GỘP KÍNH MỜ & CHỈNH NHANH ĐỘ MỜ NGAY TRONG THẺ GIAO DIỆN ---
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = appColors.borderSubtle, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(12.dp))
 
-                Button(
-                    onClick = onDismiss,
+                Text(
+                    text = strings.liquidGlassSectionTitle,
+                    color = appColors.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Thanh trượt chỉnh nhanh Độ mờ mặt kính (0% -> 100%)
+                val blurPct = (liquidGlassSettings.blurStrength * 100f).toInt().coerceIn(0, 100)
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = appColors.surfaceElevated),
-                    border = BorderStroke(1.dp, appColors.border)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(appColors.surfaceElevated.copy(alpha = 0.72f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Text(strings.close, color = appColors.textPrimary, fontSize = 13.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.liquidGlassBlurLabel,
+                            color = appColors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "$blurPct%",
+                            color = appColors.accentText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Slider(
+                        value = liquidGlassSettings.blurStrength,
+                        onValueChange = { newBlur ->
+                            onLiquidGlassSettingsChange(
+                                liquidGlassSettings.copy(blurStrength = newBlur.coerceIn(0f, 1f))
+                            )
+                        },
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = appColors.accent,
+                            inactiveTrackColor = appColors.surfaceInput
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Toggle 1: Standard Themes
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(appColors.surfaceElevated.copy(alpha = 0.72f))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLiquidGlassSettingsChange(
+                                liquidGlassSettings.copy(
+                                    enableOnStandardThemes = !liquidGlassSettings.enableOnStandardThemes
+                                )
+                            )
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = strings.liquidGlassStandardLabel,
+                            color = appColors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = strings.liquidGlassStandardDesc,
+                            color = appColors.textMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    Switch(
+                        checked = liquidGlassSettings.enableOnStandardThemes,
+                        onCheckedChange = { checked ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLiquidGlassSettingsChange(
+                                liquidGlassSettings.copy(enableOnStandardThemes = checked)
+                            )
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = appColors.accent,
+                            uncheckedThumbColor = appColors.textMuted,
+                            uncheckedTrackColor = appColors.surfaceInput
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Toggle 2: Custom Wallpaper Mode
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(appColors.surfaceElevated.copy(alpha = 0.72f))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLiquidGlassSettingsChange(
+                                liquidGlassSettings.copy(
+                                    enableOnCustomTheme = !liquidGlassSettings.enableOnCustomTheme
+                                )
+                            )
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = strings.liquidGlassCustomLabel,
+                            color = appColors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = strings.liquidGlassCustomDesc,
+                            color = appColors.textMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    Switch(
+                        checked = liquidGlassSettings.enableOnCustomTheme,
+                        onCheckedChange = { checked ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLiquidGlassSettingsChange(
+                                liquidGlassSettings.copy(enableOnCustomTheme = checked)
+                            )
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = appColors.accent,
+                            uncheckedThumbColor = appColors.textMuted,
+                            uncheckedTrackColor = appColors.surfaceInput
+                        )
+                    )
+                }
+            }
+        }
+
+        // CARD 4 (CUỐI): PHIÊN BẢN ỨNG DỤNG & CẬP NHẬT (GIỮ 5-TAP EMERGENCY UNLOCK)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .studioGlassCard(
+                    glassHighlightEnabled = glassHighlightEnabled,
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = cardContainerColor,
+                    borderAccent = appColors.accent
+                )
+                .padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.clickable {
+                        versionTapCount++
+                        if (versionTapCount >= 5 && !emergencyUnlock) {
+                            onEmergencyUnlockChange(true)
+                            val unlockMsg = if (currentLanguage == AppLanguage.EN) {
+                                "🔓 Emergency maintenance mode unlocked!"
+                            } else {
+                                "🔓 Đã mở khóa bảo trì khẩn cấp!"
+                            }
+                            Toast.makeText(context, unlockMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text(
+                        text = strings.appVersion,
+                        color = appColors.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = String.format(strings.currentVersion, currentAppVersion),
+                        color = appColors.textMuted,
+                        fontSize = 12.sp
+                    )
+                }
+
+                if (availableUpdate != null && availableUpdate.hasUpdate) {
+                    Button(
+                        onClick = onOpenUpdateDialog,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = appColors.warning),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(strings.newUpdateBadge, color = Color.Black, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onCheckUpdate,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
+                        border = BorderStroke(1.dp, appColors.borderFocus),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 1.8.dp,
+                                color = appColors.accent
+                            )
+                        } else {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(strings.checkUpdate, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
@@ -2936,7 +3360,37 @@ fun resolveVideoUri(context: Context, record: CompressedVideoRecord): Uri? {
     return null
 }
 
-// Trích xuất metadata & thumbnail
+// Mở liên kết từ thông báo từ xa một cách an toàn (chặn scheme nguy hiểm & chỉ mở HTTPS thuộc whitelist)
+fun openSafeNoticeUrl(context: Context, rawUrl: String, strings: AppStringsData) {
+    val trimmed = rawUrl.trim()
+    if (!SocialVideoDownloader.isSafePublicHttpsUrl(trimmed)) {
+        Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
+        return
+    }
+    val host = try {
+        java.net.URL(trimmed).host.lowercase(Locale.US)
+    } catch (_: Exception) {
+        ""
+    }
+    val allowed = host == "github.com" ||
+            host.endsWith(".github.com") ||
+            host == "tiktok.com" ||
+            host.endsWith(".tiktok.com")
+    if (!allowed) {
+        Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, trimmed.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
+    }
+}
+
+// Trích xuất metadata, bitrate thực, FPS & thumbnail
 suspend fun extractVideoMetadata(context: Context, uri: Uri): VideoMetadata = withContext(Dispatchers.IO) {
     var name = "video.mp4"
     var sizeBytes = 0L
@@ -2965,22 +3419,41 @@ suspend fun extractVideoMetadata(context: Context, uri: Uri): VideoMetadata = wi
     }
 
     val retriever = MediaMetadataRetriever()
-    var width = "1080"
-    var height = "1920"
+    var rawWidth = 1080
+    var rawHeight = 1920
+    var rotation = 0
     var durationMs = 0L
+    var bitrateBps = 0
+    var fps = 30.0
     var thumbnail: Bitmap? = null
 
     try {
         retriever.setDataSource(context, uri)
-        width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) ?: "1080"
-        height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) ?: "1920"
+        rawWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1080
+        rawHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1920
+        rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
         durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        bitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && durationMs > 0L) {
+            val frames = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull()
+            if (frames != null && frames > 0) {
+                val calc = (frames * 1000.0) / durationMs.toDouble()
+                if (calc in 10.0..140.0) fps = calc
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && fps == 30.0) {
+            val capRate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
+            if (capRate != null && capRate in 24.0..140.0) fps = capRate
+        }
+
         thumbnail = retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
     } catch (_: Exception) {
     } finally {
         retriever.release()
     }
 
+    val (dispW, dispH) = if (rotation == 90 || rotation == 270) rawHeight to rawWidth else rawWidth to rawHeight
     val sizeMb = String.format(Locale.US, "%.2f", sizeBytes / (1024.0 * 1024.0))
     val durationSec = String.format(Locale.US, "%.1f", durationMs / 1000.0)
 
@@ -2989,9 +3462,11 @@ suspend fun extractVideoMetadata(context: Context, uri: Uri): VideoMetadata = wi
         name = name,
         sizeBytes = sizeBytes,
         sizeMb = sizeMb,
-        resolution = "${width}x${height}",
+        resolution = "${dispW}x${dispH}",
         durationSec = durationSec,
-        thumbnail = thumbnail
+        thumbnail = thumbnail,
+        bitrateBps = bitrateBps,
+        fps = fps
     )
 }
 
@@ -3182,7 +3657,7 @@ suspend fun processAndOptimizeVideo(
     }
 }
 
-// ================= MODAL CẬP NHẬT BẮT BUỘC GITHUB RELEASE =================
+// ================= MODAL CẬP NHẬT PRO STUDIO (GITHUB RELEASE) =================
 @Composable
 fun AppUpdateDialog(
     updateInfo: AppUpdateInfo,
@@ -3195,6 +3670,7 @@ fun AppUpdateDialog(
     val scope = rememberCoroutineScope()
     val appColors = LocalAppColors.current
     val currentLanguage = LocalAppLanguage.current
+    val currentVer = remember { UpdateManager.getAppVersion(context) }
     var isDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableIntStateOf(0) }
     var downloadError by remember { mutableStateOf<String?>(null) }
@@ -3211,10 +3687,10 @@ fun AppUpdateDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(26.dp))
                 .background(appColors.dialogSurface)
-                .border(1.dp, appColors.border, RoundedCornerShape(22.dp))
-                .padding(20.dp)
+                .border(1.dp, appColors.border, RoundedCornerShape(26.dp))
+                .padding(22.dp)
         ) {
             Column {
                 Row(
@@ -3222,112 +3698,121 @@ fun AppUpdateDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(appColors.warningSoft),
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(appColors.accentSoft),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SystemUpdate,
                                 contentDescription = null,
-                                tint = appColors.warning,
-                                modifier = Modifier.size(18.dp)
+                                tint = appColors.accent,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
                                 text = strings.updateDialogTitle,
                                 color = appColors.textPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.2).sp
                             )
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "${updateInfo.tagName} (${updateInfo.apkSizeMb})",
+                                text = "v$currentVer → ${updateInfo.tagName} · ${updateInfo.apkSizeMb}",
                                 color = appColors.accentText,
-                                fontSize = 11.5.sp
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
                             )
                         }
                     }
 
                     if (canDismiss) {
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = strings.close,
-                                tint = appColors.textMuted
+                                tint = appColors.textMuted,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = if (currentLanguage == AppLanguage.EN) {
-                        "Please update to the latest version to continue with the best optimization experience."
-                    } else {
-                        "Vui lòng cập nhật lên phiên bản mới nhất để tiếp tục sử dụng với trải nghiệm tối ưu tốt nhất."
-                    },
-                    color = appColors.warning,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.Medium
+                    text = strings.updateDialogSubtitle,
+                    color = appColors.textSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
                     text = strings.updateReleaseNotes,
                     color = appColors.textMuted,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 60.dp, max = 150.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 72.dp, max = 180.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(appColors.surfaceInput)
-                        .border(1.dp, appColors.borderSubtle, RoundedCornerShape(10.dp))
-                        .padding(10.dp)
+                        .border(1.dp, appColors.borderSubtle, RoundedCornerShape(14.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
                 ) {
-                    LazyColumn {
-                        item {
-                            Text(
-                                text = updateInfo.getLocalizedChangelog(currentLanguage),
-                                color = appColors.textSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
+                    Text(
+                        text = updateInfo.getLocalizedChangelog(currentLanguage),
+                        color = appColors.textPrimary.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
+                        lineHeight = 17.5.sp
+                    )
                 }
 
                 if (isDownloading) {
                     Spacer(modifier = Modifier.height(16.dp))
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(appColors.dialogSurfaceElevated)
+                            .padding(12.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = strings.updateDownloading,
                                 color = appColors.textPrimary,
-                                fontSize = 11.5.sp
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = "$downloadProgress%",
-                                color = appColors.accent,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
+                                color = appColors.accentText,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                             )
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         LinearProgressIndicator(
                             progress = { downloadProgress / 100f },
                             modifier = Modifier
@@ -3341,37 +3826,39 @@ fun AppUpdateDialog(
                 }
 
                 if (downloadError != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = downloadError!!,
                         color = appColors.danger,
-                        fontSize = 11.5.sp
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
-
                 if (!isDownloading) {
+                    Spacer(modifier = Modifier.height(18.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
+                            .height(48.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         if (canDismiss) {
-                            OutlinedButton(
+                            TextButton(
                                 onClick = onDismiss,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
-                                border = BorderStroke(1.dp, appColors.border)
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.textButtonColors(
+                                    containerColor = appColors.dialogSurfaceElevated,
+                                    contentColor = appColors.textSecondary
+                                )
                             ) {
-                                Text(strings.updateLater, fontSize = 12.5.sp)
+                                Text(strings.updateLater, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
                         } else {
-                            OutlinedButton(
+                            TextButton(
                                 onClick = {
                                     try {
                                         val intent = Intent(
@@ -3392,16 +3879,19 @@ fun AppUpdateDialog(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
-                                border = BorderStroke(1.dp, appColors.border)
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.textButtonColors(
+                                    containerColor = appColors.dialogSurfaceElevated,
+                                    contentColor = appColors.textPrimary
+                                )
                             ) {
-                                Text(strings.openGithub, fontSize = 12.sp)
+                                Text(strings.openGithub, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                             }
                         }
 
                         Button(
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 isDownloading = true
                                 downloadError = null
                                 scope.launch {
@@ -3418,17 +3908,17 @@ fun AppUpdateDialog(
                                 }
                             },
                             modifier = Modifier
-                                .weight(1.3f)
+                                .weight(1.35f)
                                 .fillMaxHeight(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = appColors.surfaceElevated),
-                            border = BorderStroke(1.dp, appColors.borderFocus)
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = appColors.primaryCtaBg,
+                                contentColor = appColors.primaryCtaContent
+                            )
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, tint = appColors.accent, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.updateNow, color = appColors.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                            }
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.updateNow, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                 }

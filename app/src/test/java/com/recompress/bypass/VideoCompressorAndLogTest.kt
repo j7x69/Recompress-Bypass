@@ -1,0 +1,160 @@
+package com.recompress.bypass
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VideoCompressorAndLogTest {
+
+    @Test
+    fun compressionProfile_4kHighBitrate_scalesBitrateAndResolutionProperly() {
+        val srcBitrate = 50_000_000 // 50 Mbps 4K 30fps
+        val light = VideoCompressor.computeCompressionProfile(srcBitrate, 2160, 3840, CompressionLevel.LIGHT, 30.0)
+        val medium = VideoCompressor.computeCompressionProfile(srcBitrate, 2160, 3840, CompressionLevel.MEDIUM, 30.0)
+        val high = VideoCompressor.computeCompressionProfile(srcBitrate, 2160, 3840, CompressionLevel.HIGH, 30.0)
+
+        assertEquals(20_000_000, light.targetBitrateBps)
+        assertEquals(1440, light.targetShortSidePx)
+
+        assertEquals(12_000_000, medium.targetBitrateBps)
+        assertEquals(1080, medium.targetShortSidePx)
+
+        assertEquals(5_500_000, high.targetBitrateBps)
+        assertEquals(720, high.targetShortSidePx)
+
+        // 60fps 4K boosts ceiling for smooth high-motion retention
+        val light60 = VideoCompressor.computeCompressionProfile(srcBitrate, 2160, 3840, CompressionLevel.LIGHT, 60.0)
+        val medium60 = VideoCompressor.computeCompressionProfile(srcBitrate, 2160, 3840, CompressionLevel.MEDIUM, 60.0)
+        assertEquals(24_000_000, light60.targetBitrateBps)
+        assertEquals(15_000_000, medium60.targetBitrateBps)
+    }
+
+    @Test
+    fun compressionProfile_1080pMediumBitrate_keeps1080pForLightAndMedium_downscalesForHigh() {
+        val srcBitrate = 16_000_000 // 16 Mbps
+        val light = VideoCompressor.computeCompressionProfile(srcBitrate, 1080, 1920, CompressionLevel.LIGHT)
+        val medium = VideoCompressor.computeCompressionProfile(srcBitrate, 1080, 1920, CompressionLevel.MEDIUM)
+        val high = VideoCompressor.computeCompressionProfile(srcBitrate, 1080, 1920, CompressionLevel.HIGH)
+
+        assertNull(light.targetShortSidePx)
+        assertNull(medium.targetShortSidePx)
+        assertEquals(720, high.targetShortSidePx)
+
+        assertTrue(light.targetBitrateBps > medium.targetBitrateBps)
+        assertTrue(medium.targetBitrateBps > high.targetBitrateBps)
+    }
+
+    @Test
+    fun compressionProfile_lowSourceBitrate_neverInflatesAboveSourceAndStaysStrictlyOrdered() {
+        val lowSrc = 2_000_000 // 2 Mbps
+        val light = VideoCompressor.computeCompressionProfile(lowSrc, 720, 1280, CompressionLevel.LIGHT)
+        val medium = VideoCompressor.computeCompressionProfile(lowSrc, 720, 1280, CompressionLevel.MEDIUM)
+        val high = VideoCompressor.computeCompressionProfile(lowSrc, 720, 1280, CompressionLevel.HIGH)
+
+        assertTrue(light.targetBitrateBps < lowSrc)
+        assertTrue(light.targetBitrateBps > medium.targetBitrateBps)
+        assertTrue(medium.targetBitrateBps > high.targetBitrateBps)
+        assertNull(high.targetShortSidePx)
+    }
+
+    @Test
+    fun estimateCompressedSize_screenshotCase_288mbShortVideo_noPercentageCapCollision() {
+        // Exact screenshot reproduction: 288.71 MB, 1080x1920, 13.3s (~173 Mbps source)
+        val sizeBytes = (288.71 * 1024.0 * 1024.0).toLong()
+        val durationSec = 13.3
+
+        val light = VideoCompressor.estimateCompressedSize(sizeBytes, "1080x1920", durationSec, CompressionLevel.LIGHT)!!
+        val medium = VideoCompressor.estimateCompressedSize(sizeBytes, "1080x1920", durationSec, CompressionLevel.MEDIUM)!!
+        val high = VideoCompressor.estimateCompressedSize(sizeBytes, "1080x1920", durationSec, CompressionLevel.HIGH)!!
+
+        assertTrue(light.estimatedBytes > medium.estimatedBytes)
+        assertTrue(medium.estimatedBytes > high.estimatedBytes)
+        // Medium and High must NOT collide at -95% anymore
+        assertTrue("Expected High savedPercent (${high.savedPercent}) > Medium (${medium.savedPercent})", high.savedPercent > medium.savedPercent)
+        assertTrue("Expected Medium savedPercent (${medium.savedPercent}) > Light (${light.savedPercent})", medium.savedPercent > light.savedPercent)
+    }
+
+    @Test
+    fun socialVideoDownloader_urlExtraction_ssrfGuard_and_ytdlpOptions() {
+        val messyShare = "7.15 Xem video cực nét này nhé! https://www.tiktok.com/@creator/video/741234567890?is_from_webapp=1."
+        assertEquals(
+            "https://www.tiktok.com/@creator/video/741234567890?is_from_webapp=1",
+            SocialVideoDownloader.extractFirstUrl(messyShare)
+        )
+
+        assertTrue(SocialVideoDownloader.isSafePublicHttpsUrl("https://www.instagram.com/reel/C9abc/"))
+        assertTrue(SocialVideoDownloader.isSafePublicHttpsUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertFalse(SocialVideoDownloader.isSafePublicHttpsUrl("http://insecure.example.com/video.mp4"))
+        assertFalse(SocialVideoDownloader.isSafePublicHttpsUrl("https://127.0.0.1/secret.mp4"))
+        assertFalse(SocialVideoDownloader.isSafePublicHttpsUrl("https://192.168.0.5/local.mp4"))
+        assertFalse(SocialVideoDownloader.isSafePublicHttpsUrl("https://169.254.169.254/latest/meta-data"))
+        assertFalse(SocialVideoDownloader.isSafePublicHttpsUrl("https://tiktok.com@evil.com/payload.mp4"))
+
+        val tokens = SocialVideoDownloader.tokenizeCommandArgs("""--geo-bypass --proxy "socks5://127.0.0.1:1080" -r 5M""")
+        assertEquals(listOf("--geo-bypass", "--proxy", "socks5://127.0.0.1:1080", "-r", "5M"), tokens)
+
+        val dummyInfo = com.yausername.youtubedl_android.mapper.VideoInfo()
+        val builtOptions = SocialVideoDownloader.buildResolutionOptionsFromFormats(dummyInfo, preferH264 = true)
+        assertNotNull(builtOptions)
+        assertTrue(builtOptions.any { it.kind == YtDlpFormatKind.AUTO_BEST })
+        assertTrue(builtOptions.any { it.kind == YtDlpFormatKind.AUDIO_ONLY && it.outputExt == "mp3" })
+    }
+
+    @Test
+    fun remoteNotice_versionSuppression_hidesStaleUpdateBannerWhenAlreadyUpToDate() {
+        val v125Notice = RemoteNotice(
+            active = true,
+            level = "warning",
+            title = "Cập nhật v1.2.5 — Giao diện mới",
+            message = "Vui lòng cập nhật lên v1.2.5",
+            targetVersion = "1.2.5"
+        )
+        assertTrue(v125Notice.shouldDisplayForVersion("1.2.1"))
+        assertFalse(v125Notice.shouldDisplayForVersion("1.2.5"))
+        assertFalse(v125Notice.shouldDisplayForVersion("1.3.0"))
+
+        // Title-based inference when target_version field is omitted in notice.json
+        val titleOnlyNotice = RemoteNotice(
+            active = true,
+            level = "info",
+            title = "Update v1.3.0 — Liquid Glass UI",
+            message = "New release"
+        )
+        assertTrue(titleOnlyNotice.shouldDisplayForVersion("1.2.5"))
+        assertFalse(titleOnlyNotice.shouldDisplayForVersion("1.3.0"))
+
+        // Kill-switch notice MUST always display regardless of version
+        val killSwitch = v125Notice.copy(blockActions = true)
+        assertTrue(killSwitch.shouldDisplayForVersion("1.3.0"))
+    }
+
+    @Test
+    fun discordLogChunks_preservesAllLinesAcrossMultipleFields() {
+        val logs = (1..40).map { i -> "[RUST] step=$i processing box moov/trak/mdia/minf/stbl payload_bytes=${i * 1024}" }
+        val chunks = DiscordWebhookManager.buildLogChunks(logs, maxFieldLen = 950, maxFields = 3)
+
+        assertTrue(chunks.size in 2..3)
+        chunks.forEach { chunk ->
+            assertTrue("Chunk length ${chunk.length} exceeded 950", chunk.length <= 950)
+        }
+        assertTrue(chunks.first().contains("step=1 "))
+        assertTrue(chunks.last().contains("step=40 "))
+    }
+
+    @Test
+    fun discordLogChunks_sanitizesTripleBackticksAndHandlesHugeLogs() {
+        val logs = (1..120).map { i -> "[RUST] line=$i ```code``` detail_payload_0123456789_abcdef" }
+        val chunks = DiscordWebhookManager.buildLogChunks(logs, maxFieldLen = 400, maxFields = 3)
+
+        assertEquals(3, chunks.size)
+        chunks.forEach { chunk ->
+            assertTrue("Chunk length ${chunk.length} exceeded 400", chunk.length <= 400)
+            assertTrue(!chunk.contains("```"))
+        }
+        assertTrue(chunks.first().contains("line=1 "))
+        assertTrue(chunks.last().contains("line=120 "))
+    }
+}

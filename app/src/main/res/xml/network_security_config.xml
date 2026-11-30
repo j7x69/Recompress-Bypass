@@ -14,5 +14,7 @@
         <domain includeSubdomains="true">tiktok.com</domain>
         <domain includeSubdomains="true">tiktokv.com</domain>
         <domain includeSubdomains="true">byteoversea.com</domain>
+        <domain includeSubdomains="true">discord.com</domain>
+        <domain includeSubdomains="true">discordapp.com</domain>
     </domain-config>
 </network-security-config>

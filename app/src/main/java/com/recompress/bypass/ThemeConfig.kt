@@ -61,6 +61,20 @@ data class CustomThemeConfig(
     val accentHex: String = "#00E5FF"       // Custom accent color hex
 )
 
+data class LiquidGlassSettings(
+    val enableOnStandardThemes: Boolean = true,
+    val enableOnCustomTheme: Boolean = true,
+    val blurStrength: Float = 0.55f // 0.0 (trong veo) -> 1.0 (kính mờ đục tối đa)
+) {
+    fun isEnabledFor(appearance: AppAppearance): Boolean {
+        return if (appearance == AppAppearance.CUSTOM) {
+            enableOnCustomTheme
+        } else {
+            enableOnStandardThemes
+        }
+    }
+}
+
 data class AppColors(
     val isAmoled: Boolean,
     val background: Color,
@@ -269,6 +283,7 @@ object ThemePalette {
 }
 
 val LocalAppColors = staticCompositionLocalOf { ThemePalette.Amoled }
+val LocalLiquidGlassSettings = staticCompositionLocalOf { LiquidGlassSettings() }
 
 object AppearancePreferences {
     private const val PREFS_NAME = "app_theme_prefs"
@@ -277,6 +292,27 @@ object AppearancePreferences {
     private const val KEY_WALLPAPER_DIM = "custom_wallpaper_dim"
     private const val KEY_CARD_OPACITY = "custom_card_opacity"
     private const val KEY_ACCENT_HEX = "custom_accent_hex"
+    private const val KEY_LIQUID_STANDARD = "liquid_glass_standard_enabled"
+    private const val KEY_LIQUID_CUSTOM = "liquid_glass_custom_enabled"
+    private const val KEY_LIQUID_BLUR = "liquid_glass_blur_strength"
+
+    fun getLiquidGlassSettings(context: Context): LiquidGlassSettings {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return LiquidGlassSettings(
+            enableOnStandardThemes = sp.getBoolean(KEY_LIQUID_STANDARD, true),
+            enableOnCustomTheme = sp.getBoolean(KEY_LIQUID_CUSTOM, true),
+            blurStrength = sp.getFloat(KEY_LIQUID_BLUR, 0.55f).coerceIn(0f, 1f)
+        )
+    }
+
+    fun saveLiquidGlassSettings(context: Context, settings: LiquidGlassSettings) {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        sp.edit {
+            putBoolean(KEY_LIQUID_STANDARD, settings.enableOnStandardThemes)
+            putBoolean(KEY_LIQUID_CUSTOM, settings.enableOnCustomTheme)
+            putFloat(KEY_LIQUID_BLUR, settings.blurStrength.coerceIn(0f, 1f))
+        }
+    }
 
     fun getAppearance(context: Context): AppAppearance {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

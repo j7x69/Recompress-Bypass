@@ -3,4 +3,5 @@
     <external-files-path name="download_files" path="Download/" />
     <cache-path name="apk_updates" path="updates" />
     <external-path name="external_movies" path="Movies" />
+    <external-path name="external_music" path="Music" />
 </paths>

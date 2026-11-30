@@ -14,6 +14,7 @@ data class RemoteNotice(
     val blockActions: Boolean = false,
     val actionText: String? = null,
     val actionUrl: String? = null,
+    val targetVersion: String? = null,
     val titleEn: String? = null,
     val messageEn: String? = null,
     val actionTextEn: String? = null,
@@ -55,6 +56,36 @@ data class RemoteNotice(
             AppLanguage.VI -> "Xem chi tiết"
         }
     }
+
+    /**
+     * Kiểm tra xem thông báo từ xa có cần hiển thị cho phiên bản ứng dụng hiện tại hay không:
+     * - Nếu `blockActions == true` (khóa bảo trì khẩn cấp): luôn hiển thị.
+     * - Nếu là thông báo mời cập nhật phiên bản (qua `targetVersion` hoặc tiêu đề `Update vX.Y.Z` / `Cập nhật vX.Y.Z`),
+     *   tự động ẩn nếu người dùng đã cài đặt phiên bản >= phiên bản trong thông báo!
+     */
+    fun shouldDisplayForVersion(currentAppVersion: String): Boolean {
+        if (!active) return false
+        if (blockActions) return true
+
+        val detectedTarget = targetVersion?.takeIf { it.isNotBlank() }
+            ?: extractUpdateTargetFromTitle(title)
+            ?: titleEn?.let { extractUpdateTargetFromTitle(it) }
+
+        if (detectedTarget != null) {
+            // Chỉ hiển thị thông báo cập nhật nếu bản target thực sự mới hơn bản đang chạy
+            return UpdateManager.isNewer(currentAppVersion, detectedTarget)
+        }
+        return true
+    }
+
+    companion object {
+        private val UPDATE_TITLE_VERSION_REGEX =
+            Regex("""(?:update|cập\s*nhật|bản\s*mới)\s+v?(\d+\.\d+(?:\.\d+)*)""", RegexOption.IGNORE_CASE)
+
+        internal fun extractUpdateTargetFromTitle(rawTitle: String): String? {
+            return UPDATE_TITLE_VERSION_REGEX.find(rawTitle)?.groupValues?.getOrNull(1)
+        }
+    }
 }
 
 /**
@@ -80,7 +111,6 @@ object NoticeManager {
 
     suspend fun fetchNotice(): RemoteNotice? = withContext(Dispatchers.IO) {
         try {
-            // Thêm query timestamp để vượt qua bộ nhớ đệm (cache) của GitHub Raw
             val urlWithTimestamp = "$NOTICE_URL?t=${System.currentTimeMillis()}"
             val url = URL(urlWithTimestamp)
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -99,14 +129,14 @@ object NoticeManager {
             val root = JSONObject(jsonStr)
 
             val active = root.optBoolean("active", false)
-            val level = root.optString("level", "warning").lowercase()
+            val level = root.optString("level", "info").lowercase()
             val title = root.optString("title", "Thông báo từ tác giả")
             val message = root.optString("message", "")
             val blockActions = root.optBoolean("block_actions", false)
             val actionText = root.optString("action_text", "").ifBlank { null }
             val actionUrl = root.optString("action_url", "").ifBlank { null }
+            val targetVersion = root.optString("target_version", "").ifBlank { null }
 
-            // Các trường đa ngôn ngữ (tuỳ chọn - nếu không có sẽ tự động fallback về title & message gốc)
             val titleEn = root.optString("title_en", "").ifBlank { null }
             val messageEn = root.optString("message_en", "").ifBlank { null }
             val actionTextEn = root.optString("action_text_en", "").ifBlank { null }
@@ -123,6 +153,7 @@ object NoticeManager {
                 blockActions = blockActions,
                 actionText = actionText,
                 actionUrl = actionUrl,
+                targetVersion = targetVersion,
                 titleEn = titleEn,
                 messageEn = messageEn,
                 actionTextEn = actionTextEn,
