@@ -107,25 +107,69 @@ object NoticeTranslator {
 
 object NoticeManager {
 
-    private const val NOTICE_URL = "https://raw.githubusercontent.com/j7x69/Recompress-Bypass/main/notice.json"
+    private val NOTICE_URLS = listOf(
+        "https://raw.githubusercontent.com/j7x69/JxStudio/main/notice.json",
+        "https://raw.githubusercontent.com/j7x69/Recompress-Bypass/main/notice.json"
+    )
+
+    private fun fetchRawJsonWithRedirects(initialUrl: String): String? {
+        var currentUrl = initialUrl
+        var redirects = 0
+        while (redirects <= 4) {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL(currentUrl)
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "JxStudio-Android")
+                    setRequestProperty("Cache-Control", "no-cache")
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank()) return null
+                    currentUrl = if (location.startsWith("http", ignoreCase = true)) {
+                        location
+                    } else {
+                        URL(url, location).toString()
+                    }
+                    redirects++
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    conn.disconnect()
+                    return null
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                return body
+            } catch (_: Exception) {
+                conn?.disconnect()
+                return null
+            }
+        }
+        return null
+    }
 
     suspend fun fetchNotice(): RemoteNotice? = withContext(Dispatchers.IO) {
         try {
-            val urlWithTimestamp = "$NOTICE_URL?t=${System.currentTimeMillis()}"
-            val url = URL(urlWithTimestamp)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("User-Agent", "RecompressBypass-Android")
-                setRequestProperty("Cache-Control", "no-cache")
+            val ts = System.currentTimeMillis()
+            var jsonStr: String? = null
+            for (baseUrl in NOTICE_URLS) {
+                val fetched = fetchRawJsonWithRedirects("$baseUrl?t=$ts")
+                if (!fetched.isNullOrBlank()) {
+                    jsonStr = fetched
+                    break
+                }
             }
-
-            if (conn.responseCode != 200) {
+            if (jsonStr.isNullOrBlank()) {
                 return@withContext null
             }
 
-            val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
             val root = JSONObject(jsonStr)
 
             val active = root.optBoolean("active", false)

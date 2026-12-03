@@ -21,8 +21,8 @@ android {
         applicationId = "com.recompress.bypass"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13100
-        versionName = "1.3.1"
+        versionCode = 13600
+        versionName = "1.3.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -106,7 +106,6 @@ android {
             "ObsoleteSdkInt",
             "UnusedResources",
             "IconLauncherShape",
-            "MonochromeLauncherIcon",
             "IconDuplicatesConfig",
             "IconLocation"
         )
@@ -159,7 +158,7 @@ abstract class ExportApkTask : DefaultTask() {
         if (debugDir.exists()) {
             val debugApk = File(debugDir, "app-debug.apk")
             if (debugApk.exists()) {
-                val destDebug = File(destDir, "RecompressBypass-v${ver}-debug.apk")
+                val destDebug = File(destDir, "JxStudio-v${ver}-debug.apk")
                 debugApk.copyTo(destDebug, overwrite = true)
                 val sizeMb = ((destDebug.length() * 100L) / (1024L * 1024L)) / 100.0
                 println("[RELEASE EXPORT] Copied ${debugApk.name} -> release/${destDebug.name} ($sizeMb MB)")
@@ -171,7 +170,7 @@ abstract class ExportApkTask : DefaultTask() {
         if (relDir.exists()) {
             val releaseApk = File(relDir, "app-release.apk")
             if (releaseApk.exists()) {
-                val destRelease = File(destDir, "RecompressBypass-v${ver}-release.apk")
+                val destRelease = File(destDir, "JxStudio-v${ver}-release.apk")
                 releaseApk.copyTo(destRelease, overwrite = true)
                 val sizeMb = ((destRelease.length() * 100L) / (1024L * 1024L)) / 100.0
                 println("[RELEASE EXPORT] Copied ${releaseApk.name} -> release/${destRelease.name} ($sizeMb MB)")

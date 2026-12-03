@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lightbulb
@@ -176,7 +177,63 @@ object SponsorPromptManager {
     }
 }
 
+object DiscordCommunityManager {
+    const val DISCORD_INVITE_URL = "https://discord.gg/Q8BfTwtyqw"
+    private const val PREFS_NAME = "app_prefs"
+    private const val KEY_DISCORD_JOINED = "discord_invite_joined"
+    private const val KEY_OPEN_COUNT = "discord_app_open_count"
+    private const val KEY_NEXT_PROMPT_OPEN = "discord_next_prompt_open"
+
+    /**
+     * Hiển thị pop-up mời tham gia Discord ngay khi người dùng mở ứng dụng:
+     * - Lần mở đầu tiên (count == 1): hiện ngay lập tức.
+     * - Nếu bấm "Để sau": nhắc lại nhẹ nhàng sau mỗi 4 lần mở app cho tới khi người dùng bấm Tham gia.
+     */
+    fun shouldShowStartupInvite(context: Context): Boolean {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (sp.getBoolean(KEY_DISCORD_JOINED, false)) return false
+        val openCount = sp.getInt(KEY_OPEN_COUNT, 0) + 1
+        val nextPrompt = sp.getInt(KEY_NEXT_PROMPT_OPEN, 1)
+        val shouldShow = openCount >= nextPrompt
+        sp.edit {
+            putInt(KEY_OPEN_COUNT, openCount)
+            if (shouldShow) {
+                putInt(KEY_NEXT_PROMPT_OPEN, openCount + 4)
+            }
+        }
+        return shouldShow
+    }
+
+    fun markJoined(context: Context) {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        sp.edit { putBoolean(KEY_DISCORD_JOINED, true) }
+    }
+}
+
 class MainActivity : ComponentActivity() {
+    private val incomingSharedUrlState = mutableStateOf<Pair<Long, String>?>(null)
+    private val incomingOptimizeUriState = mutableStateOf<Pair<Long, Uri>?>(null)
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        val sharedUrl = extractSharedUrlFromIntent(intent)
+        if (!sharedUrl.isNullOrBlank()) {
+            incomingSharedUrlState.value = System.nanoTime() to sharedUrl
+        }
+        val optUriStr = intent?.getStringExtra(QuickDownloadActivity.EXTRA_OPTIMIZE_VIDEO_URI)
+        if (!optUriStr.isNullOrBlank()) {
+            intent.removeExtra(QuickDownloadActivity.EXTRA_OPTIMIZE_VIDEO_URI)
+            runCatching { optUriStr.toUri() }.getOrNull()?.let { uri ->
+                incomingOptimizeUriState.value = System.nanoTime() to uri
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -189,9 +246,13 @@ class MainActivity : ComponentActivity() {
             defaultHandler?.uncaughtException(thread, throwable)
         }
 
+        handleIncomingShareIntent(intent)
+
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
+            val incomingSharedUrl by incomingSharedUrlState
+            val incomingOptimizeUri by incomingOptimizeUriState
             var currentAppearance by remember {
                 mutableStateOf(AppearancePreferences.getAppearance(context))
             }
@@ -240,12 +301,35 @@ class MainActivity : ComponentActivity() {
                         onLiquidGlassSettingsChange = { newGlass ->
                             liquidGlassSettings = newGlass
                             AppearancePreferences.saveLiquidGlassSettings(context, newGlass)
-                        }
+                        },
+                        incomingSharedUrl = incomingSharedUrl,
+                        onConsumeSharedUrl = { incomingSharedUrlState.value = null },
+                        incomingOptimizeUri = incomingOptimizeUri,
+                        onConsumeOptimizeUri = { incomingOptimizeUriState.value = null }
                     )
                 }
             }
         }
     }
+}
+
+/**
+ * Trích xuất link HTTPS công khai đầu tiên từ Intent chia sẻ (`ACTION_SEND`) của mọi app (TikTok, YouTube, FB, IG, X, trình duyệt...).
+ */
+internal fun extractSharedUrlFromIntent(intent: Intent?): String? {
+    if (intent == null || intent.action != Intent.ACTION_SEND) return null
+    val candidates = listOfNotNull(
+        intent.getStringExtra(Intent.EXTRA_TEXT),
+        intent.getStringExtra(Intent.EXTRA_SUBJECT),
+        intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+    )
+    for (raw in candidates) {
+        val url = SocialVideoDownloader.extractFirstUrl(raw)
+        if (url != null && SocialVideoDownloader.isSafePublicHttpsUrl(url)) {
+            return url
+        }
+    }
+    return null
 }
 
 @Composable
@@ -257,7 +341,11 @@ fun MinimalistOptimizerApp(
     customThemeConfig: CustomThemeConfig,
     onCustomThemeConfigChange: (CustomThemeConfig) -> Unit,
     liquidGlassSettings: LiquidGlassSettings = LiquidGlassSettings(),
-    onLiquidGlassSettingsChange: (LiquidGlassSettings) -> Unit = {}
+    onLiquidGlassSettingsChange: (LiquidGlassSettings) -> Unit = {},
+    incomingSharedUrl: Pair<Long, String>? = null,
+    onConsumeSharedUrl: () -> Unit = {},
+    incomingOptimizeUri: Pair<Long, Uri>? = null,
+    onConsumeOptimizeUri: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -289,7 +377,20 @@ fun MinimalistOptimizerApp(
     var showAdvancedThemeDialog by remember { mutableStateOf(false) }
     var showTikTokAuditDialog by remember { mutableStateOf(false) }
     var showDownloadDialog by remember { mutableStateOf(false) }
+    var sharedDownloadUrl by remember { mutableStateOf<String?>(null) }
+    var downloadDialogSessionKey by remember { mutableLongStateOf(0L) }
     var showSponsorDialog by remember { mutableStateOf(false) }
+    var showDiscordInviteDialog by remember { mutableStateOf(false) }
+
+    // Nhận link chia sẻ trực tiếp từ Share Sheet của mọi ứng dụng (TikTok, YouTube, FB, IG, X...)
+    LaunchedEffect(incomingSharedUrl) {
+        val payload = incomingSharedUrl ?: return@LaunchedEffect
+        showDiscordInviteDialog = false
+        sharedDownloadUrl = payload.second
+        downloadDialogSessionKey = payload.first
+        showDownloadDialog = true
+        onConsumeSharedUrl()
+    }
 
     var wallpaperBitmap by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(customThemeConfig.wallpaperPath) {
@@ -315,6 +416,10 @@ fun MinimalistOptimizerApp(
         }
 
         historyList = HistoryRepository.loadHistory(context)
+        // Hiển thị Pop-up mời vào server Discord ngay sau khi mở app (tạm ẩn nếu user vừa Share link hoặc mở Optimize từ overlay)
+        if (incomingSharedUrl == null && incomingOptimizeUri == null && sharedDownloadUrl == null && DiscordCommunityManager.shouldShowStartupInvite(context)) {
+            showDiscordInviteDialog = true
+        }
         // Tự động kiểm tra bản cập nhật mới trên GitHub Release & hiển thị dialog ngay khi có
         launch {
             val update = UpdateManager.checkUpdate(context)
@@ -414,6 +519,20 @@ fun MinimalistOptimizerApp(
                     showSponsorDialog = true
                 }
             }
+        }
+    }
+
+    // Nhận video vừa tải xong từ popup nổi QuickDownloadActivity khi người dùng bấm "Tối ưu video này"
+    LaunchedEffect(incomingOptimizeUri) {
+        val payload = incomingOptimizeUri ?: return@LaunchedEffect
+        showDiscordInviteDialog = false
+        currentTab = AppMainTab.STUDIO
+        val savedMeta = extractVideoMetadata(context, payload.second)
+        onConsumeOptimizeUri()
+        if (savedMeta.sizeBytes >= VideoCompressor.LARGE_VIDEO_THRESHOLD_BYTES) {
+            pendingLargeVideoMeta = savedMeta
+        } else {
+            startOptimizeFlow(savedMeta)
         }
     }
 
@@ -956,7 +1075,7 @@ fun MinimalistOptimizerApp(
                             items(strings.tips) { (tipTitle, tipBody) ->
                                 Column(
                                     modifier = Modifier
-                                        .width(236.dp)
+                                        .width(256.dp)
                                         .studioGlassCard(
                                             glassHighlightEnabled = isLiquidTabEnabled,
                                             shape = RoundedCornerShape(16.dp),
@@ -979,7 +1098,7 @@ fun MinimalistOptimizerApp(
                                         color = appColors.textMuted,
                                         fontSize = 11.5.sp,
                                         lineHeight = 16.sp,
-                                        maxLines = 3,
+                                        maxLines = 4,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -1000,6 +1119,8 @@ fun MinimalistOptimizerApp(
                             } else if (isActionBlocked) {
                                 Toast.makeText(context, strings.featureBlockedPrefix, Toast.LENGTH_LONG).show()
                             } else {
+                                sharedDownloadUrl = null
+                                downloadDialogSessionKey = System.nanoTime()
                                 showDownloadDialog = true
                             }
                         },
@@ -1081,22 +1202,29 @@ fun MinimalistOptimizerApp(
 
     // ================= MODAL TẢI VIDEO ĐA NỀN TẢNG (KHÔNG LOGO) =================
     if (showDownloadDialog) {
-        VideoDownloadDialog(
-            strings = strings,
-            onDismiss = { showDownloadDialog = false },
-            onOptimizeDownloadedUri = { savedUri ->
-                showDownloadDialog = false
-                currentTab = AppMainTab.STUDIO
-                scope.launch {
-                    val savedMeta = extractVideoMetadata(context, savedUri)
-                    if (savedMeta.sizeBytes >= VideoCompressor.LARGE_VIDEO_THRESHOLD_BYTES) {
-                        pendingLargeVideoMeta = savedMeta
-                    } else {
-                        startOptimizeFlow(savedMeta)
+        key(downloadDialogSessionKey) {
+            VideoDownloadDialog(
+                strings = strings,
+                initialSharedUrl = sharedDownloadUrl,
+                onDismiss = {
+                    showDownloadDialog = false
+                    sharedDownloadUrl = null
+                },
+                onOptimizeDownloadedUri = { savedUri ->
+                    showDownloadDialog = false
+                    sharedDownloadUrl = null
+                    currentTab = AppMainTab.STUDIO
+                    scope.launch {
+                        val savedMeta = extractVideoMetadata(context, savedUri)
+                        if (savedMeta.sizeBytes >= VideoCompressor.LARGE_VIDEO_THRESHOLD_BYTES) {
+                            pendingLargeVideoMeta = savedMeta
+                        } else {
+                            startOptimizeFlow(savedMeta)
+                        }
                     }
                 }
-            }
-        )
+            )
+        }
     }
 
     // ================= MODAL TÙY BIẾN GIAO DIỆN NÂNG CAO =================
@@ -1225,6 +1353,20 @@ fun MinimalistOptimizerApp(
                 if (!isForceUpdate) {
                     showUpdateDialog = false
                 }
+            }
+        )
+    }
+
+    // ================= MODAL MỜI VÀO SERVER DISCORD KHI MỞ APP =================
+    val isShowingHigherPriorityModal = showUpdateDialog || isForceUpdate
+    if (showDiscordInviteDialog && !isShowingHigherPriorityModal) {
+        DiscordInvitePromptDialog(
+            strings = strings,
+            onDismiss = { showDiscordInviteDialog = false },
+            onJoinClick = {
+                DiscordCommunityManager.markJoined(context)
+                showDiscordInviteDialog = false
+                openSafeNoticeUrl(context, DiscordCommunityManager.DISCORD_INVITE_URL, strings)
             }
         )
     }
@@ -1396,7 +1538,10 @@ fun ToolsTabScreen(
                             text = strings.downloadCardTitle,
                             color = appColors.textPrimary,
                             fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -1404,6 +1549,8 @@ fun ToolsTabScreen(
                             color = appColors.accentText,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(appColors.accentSoft)
@@ -1468,7 +1615,10 @@ fun ToolsTabScreen(
                             text = strings.compressCardTitle,
                             color = appColors.textPrimary,
                             fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -1476,6 +1626,8 @@ fun ToolsTabScreen(
                             color = appColors.success,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(appColors.successSoft)
@@ -1540,7 +1692,10 @@ fun ToolsTabScreen(
                             text = strings.inspectCardTitle,
                             color = appColors.textPrimary,
                             fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -1548,6 +1703,8 @@ fun ToolsTabScreen(
                             color = appColors.warning,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(appColors.warningSoft)
@@ -1599,7 +1756,7 @@ fun SettingsTabScreen(
     val haptic = LocalHapticFeedback.current
     val strings = AppStrings.forLanguage(currentLanguage)
     var versionTapCount by remember { mutableIntStateOf(0) }
-    val githubRepoUrl = "https://github.com/j7x69/Recompress-Bypass"
+    val githubRepoUrl = UpdateManager.GITHUB_REPO_URL
 
     Column(
         modifier = Modifier
@@ -1670,7 +1827,7 @@ fun SettingsTabScreen(
 
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "github.com/j7x69/Recompress-Bypass",
+                    text = "github.com/j7x69/JxStudio",
                     color = appColors.textMuted,
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace
@@ -1684,38 +1841,47 @@ fun SettingsTabScreen(
                     OutlinedButton(
                         onClick = {
                             try {
-                                val intent = Intent(Intent.ACTION_VIEW, githubRepoUrl.toUri())
+                                val intent = Intent(Intent.ACTION_VIEW, githubRepoUrl.toUri()).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
                                 context.startActivity(intent)
                             } catch (_: Exception) {
                                 Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
                         border = BorderStroke(1.dp, appColors.borderFocus),
-                        contentPadding = PaddingValues(horizontal = 10.dp)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                     ) {
                         Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(strings.openGithub, fontSize = 11.sp, maxLines = 1)
+                        Text(strings.openGithub, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
 
-                    OutlinedButton(
+                    val discordBlurple = Color(0xFF5865F2)
+                    Button(
                         onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("GitHub Repo", githubRepoUrl))
-                            Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
+                            DiscordCommunityManager.markJoined(context)
+                            openSafeNoticeUrl(context, DiscordCommunityManager.DISCORD_INVITE_URL, strings)
                         },
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier
+                            .weight(1.18f)
+                            .height(38.dp),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textSecondary),
-                        border = BorderStroke(1.dp, appColors.borderSubtle),
-                        contentPadding = PaddingValues(horizontal = 10.dp)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = discordBlurple.copy(alpha = 0.20f),
+                            contentColor = Color(0xFF9EA8FF)
+                        ),
+                        border = BorderStroke(1.dp, discordBlurple.copy(alpha = 0.72f)),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(12.dp))
+                        Icon(Icons.Default.Forum, contentDescription = null, tint = Color(0xFF9EA8FF), modifier = Modifier.size(13.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(strings.copy, fontSize = 11.sp, maxLines = 1)
+                        Text(strings.joinDiscordBtn, color = Color(0xFF9EA8FF), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
 
                     val sponsorPink = Color(0xFFEA4AAA)
@@ -1726,24 +1892,28 @@ fun SettingsTabScreen(
                                 val intent = Intent(
                                     Intent.ACTION_VIEW,
                                     SponsorPromptManager.GITHUB_SPONSOR_URL.toUri()
-                                )
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
                                 context.startActivity(intent)
                             } catch (_: Exception) {
                                 Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.height(36.dp),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .height(38.dp),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = sponsorPink.copy(alpha = 0.16f),
                             contentColor = sponsorPink
                         ),
                         border = BorderStroke(1.dp, sponsorPink.copy(alpha = 0.65f)),
-                        contentPadding = PaddingValues(horizontal = 10.dp)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                     ) {
                         Icon(Icons.Default.Favorite, contentDescription = null, tint = sponsorPink, modifier = Modifier.size(12.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(strings.sponsorMeBtn, color = sponsorPink, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(strings.sponsorMeBtn, color = sponsorPink, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -2140,10 +2310,10 @@ fun SettingsTabScreen(
                         onClick = onOpenUpdateDialog,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = appColors.warning),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(36.dp)
                     ) {
-                        Text(strings.newUpdateBadge, color = Color.Black, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text(strings.newUpdateBadge, color = Color.Black, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 } else {
                     OutlinedButton(
@@ -2151,8 +2321,8 @@ fun SettingsTabScreen(
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
                         border = BorderStroke(1.dp, appColors.borderFocus),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(36.dp)
                     ) {
                         if (isCheckingUpdate) {
                             CircularProgressIndicator(
@@ -2163,7 +2333,7 @@ fun SettingsTabScreen(
                         } else {
                             Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(5.dp))
-                            Text(strings.checkUpdate, fontSize = 12.sp)
+                            Text(strings.checkUpdate, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -2588,12 +2758,19 @@ fun AdvancedThemeCustomizerDialog(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
+                            .height(44.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
-                        border = BorderStroke(1.dp, appColors.border)
+                        border = BorderStroke(1.dp, appColors.border),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) {
-                        Text(strings.resetThemeBtn, fontSize = 11.5.sp)
+                        Text(
+                            text = strings.resetThemeBtn,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Button(
@@ -2609,13 +2786,22 @@ fun AdvancedThemeCustomizerDialog(
                             onDismiss()
                         },
                         modifier = Modifier
-                            .weight(1.3f)
-                            .height(42.dp),
+                            .weight(1.25f)
+                            .height(44.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = appColors.accentSoft),
-                        border = BorderStroke(1.dp, appColors.accent)
+                        border = BorderStroke(1.dp, appColors.accent),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
-                        Text(strings.applyThemeBtn, color = appColors.accentText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = strings.applyThemeBtn,
+                            color = appColors.accentText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -2799,7 +2985,7 @@ fun LiveLogDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
+                            .height(46.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OutlinedButton(
@@ -2809,9 +2995,16 @@ fun LiveLogDialog(
                                 .fillMaxHeight(),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textPrimary),
-                            border = BorderStroke(1.dp, appColors.border)
+                            border = BorderStroke(1.dp, appColors.border),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                         ) {
-                            Text(strings.close, fontSize = 12.5.sp)
+                            Text(
+                                text = strings.close,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         if (isFailed) {
@@ -2851,7 +3044,8 @@ fun LiveLogDialog(
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (discordSentSuccess) appColors.success.copy(alpha = 0.2f) else appColors.danger.copy(alpha = 0.15f)
                                 ),
-                                border = BorderStroke(1.dp, if (discordSentSuccess) appColors.success else appColors.danger)
+                                border = BorderStroke(1.dp, if (discordSentSuccess) appColors.success else appColors.danger),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (isSendingDiscord) {
@@ -2861,15 +3055,15 @@ fun LiveLogDialog(
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(strings.logSendingDiscord, color = appColors.danger, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        Text(strings.logSendingDiscord, color = appColors.danger, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     } else if (discordSentSuccess) {
                                         Icon(Icons.Default.Check, contentDescription = null, tint = appColors.success, modifier = Modifier.size(15.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(strings.logSentDiscord, color = appColors.success, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        Text(strings.logSentDiscord, color = appColors.success, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     } else {
                                         Icon(Icons.Default.CloudUpload, contentDescription = null, tint = appColors.danger, modifier = Modifier.size(15.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(strings.logSendDiscord, color = appColors.danger, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        Text(strings.logSendDiscord, color = appColors.danger, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -2881,12 +3075,13 @@ fun LiveLogDialog(
                                     .fillMaxHeight(),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = appColors.surfaceElevated),
-                                border = BorderStroke(1.dp, appColors.borderFocus)
+                                border = BorderStroke(1.dp, appColors.borderFocus),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Default.Upload, contentDescription = null, tint = appColors.accent, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.logPostTikTok, color = appColors.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(strings.logPostTikTok, color = appColors.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -3160,7 +3355,8 @@ fun HistoryDetailDialog(
                         colors = ButtonDefaults.textButtonColors(
                             containerColor = appColors.dialogSurfaceElevated,
                             contentColor = appColors.textPrimary
-                        )
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) {
                         Icon(
                             Icons.Default.PlayArrow,
@@ -3171,7 +3367,10 @@ fun HistoryDetailDialog(
                         Text(
                             strings.historyPlayVideo,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -3184,7 +3383,8 @@ fun HistoryDetailDialog(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = appColors.primaryCtaBg,
                             contentColor = appColors.primaryCtaContent
-                        )
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -3196,7 +3396,10 @@ fun HistoryDetailDialog(
                             Text(
                                 strings.logPostTikTok,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -3344,15 +3547,20 @@ fun resolveVideoUri(context: Context, record: CompressedVideoRecord): Uri? {
         }
     } catch (_: Exception) {}
 
-    // 4. Tra cứu File vật lý trong thư mục Movies/RecompressBypass
+    // 4. Tra cứu File vật lý trong thư mục mới Movies/JxStudio (và fallback Movies/RecompressBypass cho lịch sử cũ)
     try {
         val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-        val targetFile = File(moviesDir, "RecompressBypass/$fileName")
-        if (targetFile.exists() && targetFile.length() > 0) {
-            return try {
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", targetFile)
-            } catch (_: Exception) {
-                Uri.fromFile(targetFile)
+        val candidateFiles = listOf(
+            File(moviesDir, "JxStudio/$fileName"),
+            File(moviesDir, "RecompressBypass/$fileName")
+        )
+        for (targetFile in candidateFiles) {
+            if (targetFile.exists() && targetFile.length() > 0) {
+                return try {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", targetFile)
+                } catch (_: Exception) {
+                    Uri.fromFile(targetFile)
+                }
             }
         }
     } catch (_: Exception) {}
@@ -3375,7 +3583,12 @@ fun openSafeNoticeUrl(context: Context, rawUrl: String, strings: AppStringsData)
     val allowed = host == "github.com" ||
             host.endsWith(".github.com") ||
             host == "tiktok.com" ||
-            host.endsWith(".tiktok.com")
+            host.endsWith(".tiktok.com") ||
+            host == "discord.gg" ||
+            host == "discord.com" ||
+            host.endsWith(".discord.com") ||
+            host == "discordapp.com" ||
+            host.endsWith(".discordapp.com")
     if (!allowed) {
         Toast.makeText(context, strings.openBrowserError, Toast.LENGTH_SHORT).show()
         return
@@ -3558,7 +3771,7 @@ suspend fun processAndOptimizeVideo(
             put(MediaStore.Video.Media.DISPLAY_NAME, outFileName)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/RecompressBypass")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/JxStudio")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
         }
@@ -3592,7 +3805,7 @@ suspend fun processAndOptimizeVideo(
             if (isEn) "[SUCCESS] Saved to gallery (${elapsedMs}ms)"
             else "[SUCCESS] Đã lưu vào thư viện (${elapsedMs}ms)"
         )
-        detailedLogsCollector.add("[GALLERY] Saved output -> Movies/RecompressBypass/$outFileName (uri=$itemUri)")
+        detailedLogsCollector.add("[GALLERY] Saved output -> Movies/JxStudio/$outFileName (uri=$itemUri)")
 
         val id = System.currentTimeMillis().toString()
         val displayName = HistoryRepository.generateDisplayName(historyIndex)
@@ -3615,7 +3828,7 @@ suspend fun processAndOptimizeVideo(
             resolution = media.resolution,
             durationSec = media.durationSec,
             timestamp = System.currentTimeMillis(),
-            outputPath = "Movies/RecompressBypass/$outFileName",
+            outputPath = "Movies/JxStudio/$outFileName",
             thumbnailFileName = thumbFileName,
             logs = logsCollector,
             contentUri = itemUri.toString(),
@@ -3833,6 +4046,43 @@ fun AppUpdateDialog(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val fallbackUrl = updateInfo.releasePageUrl.ifBlank { UpdateManager.GITHUB_RELEASES_URL }
+                            try {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    fallbackUrl.toUri()
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    strings.openBrowserError,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, appColors.borderSubtle),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = strings.openGithub,
+                            color = appColors.accentText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 if (!isDownloading) {
@@ -3853,17 +4103,26 @@ fun AppUpdateDialog(
                                 colors = ButtonDefaults.textButtonColors(
                                     containerColor = appColors.dialogSurfaceElevated,
                                     contentColor = appColors.textSecondary
-                                )
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                             ) {
-                                Text(strings.updateLater, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = strings.updateLater,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         } else {
                             TextButton(
                                 onClick = {
                                     try {
+                                        val fallbackUrl = updateInfo.releasePageUrl.ifBlank { UpdateManager.GITHUB_RELEASES_URL }
                                         val intent = Intent(
                                             Intent.ACTION_VIEW,
-                                            UpdateManager.GITHUB_RELEASES_URL.toUri()
+                                            fallbackUrl.toUri()
                                         ).apply {
                                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                         }
@@ -3883,9 +4142,17 @@ fun AppUpdateDialog(
                                 colors = ButtonDefaults.textButtonColors(
                                     containerColor = appColors.dialogSurfaceElevated,
                                     contentColor = appColors.textPrimary
-                                )
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                             ) {
-                                Text(strings.openGithub, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                Text(
+                                    text = strings.openGithub,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -3908,17 +4175,25 @@ fun AppUpdateDialog(
                                 }
                             },
                             modifier = Modifier
-                                .weight(1.35f)
+                                .weight(1.3f)
                                 .fillMaxHeight(),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = appColors.primaryCtaBg,
                                 contentColor = appColors.primaryCtaContent
-                            )
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                         ) {
                             Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.updateNow, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text(
+                                text = strings.updateNow,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -4030,7 +4305,7 @@ fun SponsorPromptDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp),
+                        .height(46.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
@@ -4040,9 +4315,16 @@ fun SponsorPromptDialog(
                             .fillMaxHeight(),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textSecondary),
-                        border = BorderStroke(1.dp, appColors.border)
+                        border = BorderStroke(1.dp, appColors.border),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) {
-                        Text(strings.sponsorLaterBtn, fontSize = 12.5.sp)
+                        Text(
+                            text = strings.sponsorLaterBtn,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Button(
@@ -4055,7 +4337,8 @@ fun SponsorPromptDialog(
                             containerColor = sponsorPink.copy(alpha = 0.2f),
                             contentColor = sponsorPink
                         ),
-                        border = BorderStroke(1.dp, sponsorPink)
+                        border = BorderStroke(1.dp, sponsorPink),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Favorite,
@@ -4068,7 +4351,173 @@ fun SponsorPromptDialog(
                             text = strings.sponsorNowBtn,
                             color = sponsorPink,
                             fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ================= MODAL MỜI THAM GIA SERVER DISCORD KHI MỞ APP =================
+@Composable
+fun DiscordInvitePromptDialog(
+    strings: AppStringsData,
+    onDismiss: () -> Unit,
+    onJoinClick: () -> Unit
+) {
+    val appColors = LocalAppColors.current
+    val discordBlurple = Color(0xFF5865F2)
+    val discordLight = Color(0xFF9EA8FF)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(appColors.dialogSurface)
+                .border(1.dp, discordBlurple.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                .padding(20.dp)
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(discordBlurple.copy(alpha = 0.20f))
+                                .border(1.dp, discordBlurple.copy(alpha = 0.55f), RoundedCornerShape(13.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Forum,
+                                contentDescription = null,
+                                tint = discordLight,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = strings.discordInviteDialogTitle,
+                                color = appColors.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = strings.discordInviteDialogSubtitle,
+                                color = discordLight,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = strings.close,
+                            tint = appColors.textMuted
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(appColors.surfaceInput)
+                        .border(1.dp, appColors.borderSubtle, RoundedCornerShape(14.dp))
+                        .padding(14.dp)
+                ) {
+                    Column {
+                        Text(
+                            text = strings.discordInviteDialogBody,
+                            color = appColors.textSecondary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "discord.gg/Q8BfTwtyqw",
+                            color = discordLight,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.textSecondary),
+                        border = BorderStroke(1.dp, appColors.border),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = strings.discordInviteLaterBtn,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Button(
+                        onClick = onJoinClick,
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .fillMaxHeight(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = discordBlurple,
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Forum,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = strings.discordInviteJoinBtn,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

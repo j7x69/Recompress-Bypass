@@ -16,10 +16,14 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.yausername.youtubedl_android.mapper.VideoInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -28,15 +32,107 @@ import java.util.UUID
 import java.util.regex.Pattern
 import kotlin.math.max
 
+enum class VideoQualityCap(val maxHeight: Int?, val labelEn: String, val labelVi: String, val shortLabel: String) {
+    BEST(null, "Best quality", "Chất lượng cao nhất", "Best"),
+    P2160(2160, "2160p", "2160p (4K)", "2160p"),
+    P1440(1440, "1440p", "1440p (2K)", "1440p"),
+    P1080(1080, "1080p", "1080p", "1080p"),
+    P720(720, "720p", "720p", "720p"),
+    P480(480, "480p", "480p", "480p"),
+    P360(360, "360p", "360p", "360p"),
+    LOWEST(-1, "Lowest quality", "Chất lượng thấp nhất", "Lowest")
+}
+
+enum class PreferredAudioFormat(val labelEn: String, val labelVi: String, val shortLabel: String) {
+    DEFAULT("Not specified (default)", "Mặc định (tự động)", "Default"),
+    OPUS("OPUS", "OPUS", "OPUS"),
+    M4A("M4A", "M4A", "M4A")
+}
+
+enum class AudioQualityCap(val kbps: Int?, val ytDlpArg: String, val labelEn: String, val labelVi: String, val shortLabel: String) {
+    UNLIMITED(null, "0", "Unlimited", "Không giới hạn", "Max"),
+    KBPS_192(192, "192K", "192 Kbps", "192 Kbps", "192K"),
+    KBPS_128(128, "128K", "128 Kbps", "128 Kbps", "128K"),
+    KBPS_64(64, "64K", "64 Kbps", "64 Kbps", "64K"),
+    KBPS_32(32, "32K", "32 Kbps", "32 Kbps", "32K")
+}
+
+enum class AudioConvertFormat(val ext: String?, val labelEn: String, val labelVi: String, val chipEn: String, val chipVi: String) {
+    UNCONVERTED(null, "Unconverted", "Giữ nguyên bản gốc", "Unconverted", "Giữ gốc"),
+    MP3("mp3", "Convert to mp3", "Chuyển sang MP3", "Convert to mp3", "Đổi sang MP3"),
+    M4A("m4a", "Convert to m4a", "Chuyển sang M4A", "Convert to m4a", "Đổi sang M4A")
+}
+
+enum class PreferredVideoCodec(
+    val sortSpec: String,
+    val titleEn: String,
+    val titleVi: String,
+    val descEn: String,
+    val descVi: String,
+    val shortLabelEn: String,
+    val shortLabelVi: String
+) {
+    COMPATIBILITY_H264(
+        sortSpec = "vcodec:h264",
+        titleEn = "Legacy (H.264)",
+        titleVi = "Tương thích cao (H.264)",
+        descEn = "Prefer MP4 (H.264) formats for sharing to TikTok & other apps",
+        descVi = "Ưu tiên MP4 (H.264) chuẩn đăng TikTok và chia sẻ mượt mọi ứng dụng",
+        shortLabelEn = "H.264",
+        shortLabelVi = "H.264"
+    ),
+    QUALITY_MODERN(
+        sortSpec = "vcodec:av01,vcodec:vp9,vcodec:h265",
+        titleEn = "Quality (AV1 / VP9 / H.265)",
+        titleVi = "Chất lượng cao (AV1 / VP9 / H.265)",
+        descEn = "Prefer AV1, VP9 or H.265 formats for watching in compatible apps",
+        descVi = "Ưu tiên AV1, VP9 hoặc H.265 để giữ độ nét tối đa trên trình phát hỗ trợ",
+        shortLabelEn = "Quality",
+        shortLabelVi = "Cao"
+    ),
+    AV1(
+        sortSpec = "vcodec:av01",
+        titleEn = "AV1",
+        titleVi = "AV1",
+        descEn = "Modern high-efficiency codec with sharp detail at smaller size",
+        descVi = "Chuẩn nén thế hệ mới, nét cao nhưng dung lượng nhẹ hơn",
+        shortLabelEn = "AV1",
+        shortLabelVi = "AV1"
+    ),
+    VP9(
+        sortSpec = "vcodec:vp9",
+        titleEn = "VP9",
+        titleVi = "VP9",
+        descEn = "High-bitrate YouTube standard codec (great for 2K / 4K)",
+        descVi = "Chuẩn bitrate cao của YouTube (rất tốt cho video 2K / 4K)",
+        shortLabelEn = "VP9",
+        shortLabelVi = "VP9"
+    ),
+    HEVC_H265(
+        sortSpec = "vcodec:h265",
+        titleEn = "H.265 (HEVC)",
+        titleVi = "H.265 (HEVC)",
+        descEn = "High-fidelity codec with strong HDR & 4K support",
+        descVi = "Độ chi tiết cao, hỗ trợ tốt HDR & 4K trên máy đời mới",
+        shortLabelEn = "H.265",
+        shortLabelVi = "H.265"
+    )
+}
+
 /**
- * Tùy chọn nâng cao đầy đủ của `yt-dlp` (tương đương Seal / YTDLnis)
+ * Tùy chọn nâng cao đầy đủ của `yt-dlp` (gọn sạch theo phong cách Seal / YTDLnis)
  */
 data class YtDlpAdvancedOptions(
     val useAria2cTurbo: Boolean = true,
     val preferH264ForTikTok: Boolean = true,
+    val preferredVideoCodec: PreferredVideoCodec = PreferredVideoCodec.COMPATIBILITY_H264,
     val embedSubtitles: Boolean = false,
+    val saveThumbnailToGallery: Boolean = false,
     val embedThumbnailAndMetadata: Boolean = false,
     val downloadPlaylist: Boolean = false,
+    val preferredAudioFormat: PreferredAudioFormat = PreferredAudioFormat.DEFAULT,
+    val audioQualityCap: AudioQualityCap = AudioQualityCap.UNLIMITED,
+    val audioConvertFormat: AudioConvertFormat = AudioConvertFormat.UNCONVERTED,
     val clipTimeRange: String = "",       // Ví dụ: "00:10-00:35" -> --download-sections "*00:10-00:35"
     val rawCookiesTxt: String = "",       // Nội dung Netscape cookies.txt tùy chọn
     val customCommandArgs: String = ""    // Cờ lệnh yt-dlp tùy chỉnh nâng cao
@@ -58,7 +154,8 @@ data class DownloadStreamOption(
     val estimatedSizeLabel: String,
     val formatSelector: String,
     val outputExt: String = "mp4",
-    val audioExtractFormat: String? = null
+    val audioExtractFormat: String? = null,
+    val audioQualityArg: String = "0"
 )
 
 data class ResolvedSocialMedia(
@@ -77,7 +174,8 @@ data class DownloadedVideoOutcome(
     val galleryUri: Uri,
     val galleryPath: String,
     val fileSizeMb: String,
-    val isAudioOnly: Boolean = false
+    val isAudioOnly: Boolean = false,
+    val savedThumbnailPath: String? = null
 )
 
 /**
@@ -89,6 +187,7 @@ data class DownloadedVideoOutcome(
 object SocialVideoDownloader {
 
     private val initMutex = Mutex()
+    private val cancelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var isInitialized = false
 
@@ -169,13 +268,23 @@ object SocialVideoDownloader {
     }
 
     /**
-     * Hủy ngay lập tức tiến trình `yt-dlp` / `aria2c` đang chạy theo `processId`.
+     * Hủy ngay lập tức tiến trình `yt-dlp` / `aria2c` đang chạy theo `processId` (chạy đồng bộ trên IO thread).
      */
     fun cancelProcess(processId: String?) {
         if (processId.isNullOrBlank()) return
         try {
             YoutubeDL.getInstance().destroyProcessById(processId)
         } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Hủy tiến trình `yt-dlp` ở nền IO để KHÔNG BAO GIỜ chặn Main/UI thread gây đứng app (đặc biệt trên máy 32-bit).
+     */
+    fun cancelProcessAsync(processId: String?) {
+        if (processId.isNullOrBlank()) return
+        cancelScope.launch {
+            cancelProcess(processId)
         }
     }
 
@@ -274,7 +383,9 @@ object SocialVideoDownloader {
                 applyCustomArgs(this, options.customCommandArgs)
             }
 
-            val info: VideoInfo = YoutubeDL.getInstance().getInfo(request)
+            val info: VideoInfo = withTimeout(45_000L) {
+                YoutubeDL.getInstance().getInfo(request)
+            }
             val platform = (info.extractorKey ?: info.extractor ?: "VIDEO").uppercase(Locale.US)
             val title = info.fulltitle?.takeIf { it.isNotBlank() }
                 ?: info.title?.takeIf { it.isNotBlank() }
@@ -491,9 +602,146 @@ object SocialVideoDownloader {
     }
 
     /**
-     * Thực thi tải siêu tốc bằng `yt-dlp` + `Aria2c` (16 luồng) + `FFmpeg` (ghép MP4 / trích xuất nhạc / cắt đoạn)
-     * và xuất trực tiếp vào thư viện Thiết bị (`Movies/RecompressBypass` hoặc `Music/RecompressBypass`).
+     * Xây dựng preset tải nhanh trực tiếp theo bậc độ phân giải hoặc định dạng nhạc mà KHÔNG cần chờ quét trước (`Auto` mode).
      */
+    fun buildQuickAutoPreset(
+        isAudioOnly: Boolean,
+        videoQualityCap: VideoQualityCap = VideoQualityCap.BEST,
+        preferredAudioFormat: PreferredAudioFormat = PreferredAudioFormat.DEFAULT,
+        audioQualityCap: AudioQualityCap = AudioQualityCap.UNLIMITED,
+        audioConvertFormat: AudioConvertFormat = AudioConvertFormat.UNCONVERTED,
+        preferH264: Boolean = true
+    ): DownloadStreamOption {
+        if (isAudioOnly) {
+            val abrFilter = audioQualityCap.kbps?.let { "[abr<=$it]" } ?: ""
+            val selector = when (preferredAudioFormat) {
+                PreferredAudioFormat.OPUS -> {
+                    if (abrFilter.isNotEmpty()) {
+                        "ba[acodec^=opus]$abrFilter/ba$abrFilter/ba[acodec^=opus]/ba/b"
+                    } else {
+                        "ba[acodec^=opus]/ba[ext=opus]/ba/b"
+                    }
+                }
+                PreferredAudioFormat.M4A -> {
+                    if (abrFilter.isNotEmpty()) {
+                        "ba[ext=m4a]$abrFilter/ba$abrFilter/ba[ext=m4a]/ba/b"
+                    } else {
+                        "ba[ext=m4a]/ba[acodec^=mp4a]/ba/b"
+                    }
+                }
+                PreferredAudioFormat.DEFAULT -> {
+                    if (abrFilter.isNotEmpty()) "ba$abrFilter/ba/b" else "ba/b"
+                }
+            }
+
+            val outExt = audioConvertFormat.ext ?: when (preferredAudioFormat) {
+                PreferredAudioFormat.OPUS -> "opus"
+                PreferredAudioFormat.M4A -> "m4a"
+                PreferredAudioFormat.DEFAULT -> "m4a"
+            }
+            val label = buildString {
+                append(audioConvertFormat.ext?.uppercase(Locale.US) ?: preferredAudioFormat.shortLabel)
+                append(" · ")
+                append(audioQualityCap.shortLabel)
+            }
+            return DownloadStreamOption(
+                id = "quick_audio_${preferredAudioFormat.name.lowercase(Locale.US)}_${audioConvertFormat.name.lowercase(Locale.US)}_${audioQualityCap.name.lowercase(Locale.US)}",
+                kind = YtDlpFormatKind.AUDIO_ONLY,
+                qualityLabel = label,
+                resolution = "Audio",
+                codecSummary = if (audioConvertFormat == AudioConvertFormat.UNCONVERTED) {
+                    "Original (${preferredAudioFormat.shortLabel})"
+                } else {
+                    "${audioConvertFormat.ext?.uppercase(Locale.US)} · FFmpeg"
+                },
+                fps = 0,
+                estimatedSizeLabel = "",
+                formatSelector = selector,
+                outputExt = outExt,
+                audioExtractFormat = audioConvertFormat.ext,
+                audioQualityArg = audioQualityCap.ytDlpArg
+            )
+        }
+
+        val cap = videoQualityCap.maxHeight
+        val audioBranch = when (preferredAudioFormat) {
+            PreferredAudioFormat.OPUS -> "ba[acodec^=opus]"
+            PreferredAudioFormat.M4A -> "ba[ext=m4a]"
+            PreferredAudioFormat.DEFAULT -> "ba"
+        }
+        val selector = when {
+            cap == null -> {
+                if (preferredAudioFormat == PreferredAudioFormat.DEFAULT) "bv*+ba/b"
+                else "bv*+$audioBranch/bv*+ba/b"
+            }
+            cap < 0 -> "wv*+wa/w"
+            else -> {
+                if (preferredAudioFormat == PreferredAudioFormat.DEFAULT) {
+                    "bv*[height<=${cap + 40}]+ba/b[height<=${cap + 40}]/b"
+                } else {
+                    "bv*[height<=${cap + 40}]+$audioBranch/bv*[height<=${cap + 40}]+ba/b[height<=${cap + 40}]/b"
+                }
+            }
+        }
+        return DownloadStreamOption(
+            id = "quick_video_${videoQualityCap.name.lowercase(Locale.US)}",
+            kind = YtDlpFormatKind.AUTO_BEST,
+            qualityLabel = videoQualityCap.labelEn,
+            resolution = videoQualityCap.shortLabel,
+            codecSummary = if (preferH264) "MP4 · H.264" else "MP4 · Original",
+            fps = 0,
+            estimatedSizeLabel = "",
+            formatSelector = selector,
+            outputExt = "mp4"
+        )
+    }
+
+    /**
+     * Tải siêu tốc trực tiếp chỉ từ chuỗi URL thô + Preset cấu hình (dành cho chế độ `Auto` hoặc `Commands` trong hộp thoại Configure Before Download).
+     */
+    suspend fun executeDirectUrlDownload(
+        context: Context,
+        rawUrlInput: String,
+        selectedOption: DownloadStreamOption,
+        advOptions: YtDlpAdvancedOptions,
+        processId: String,
+        onProgress: (percent: Int, etaSec: Long, statusLine: String) -> Unit
+    ): Result<DownloadedVideoOutcome> = withContext(Dispatchers.IO) {
+        val extractedUrl = extractFirstUrl(rawUrlInput)
+            ?: return@withContext Result.failure(IllegalArgumentException("Valid video link not found."))
+        if (!isSafePublicHttpsUrl(extractedUrl)) {
+            return@withContext Result.failure(SecurityException("Only safe public HTTPS URLs are supported."))
+        }
+        val hostTag = try {
+            URL(extractedUrl).host.lowercase(Locale.US)
+                .removePrefix("www.")
+                .removePrefix("m.")
+                .substringBefore('.')
+                .ifBlank { "video" }
+        } catch (_: Exception) {
+            "video"
+        }
+        val syntheticMedia = ResolvedSocialMedia(
+            sourceUrl = extractedUrl,
+            resolvedPageUrl = extractedUrl,
+            platform = hostTag.uppercase(Locale.US),
+            title = hostTag,
+            author = "",
+            durationFormatted = "",
+            thumbnailUrl = null,
+            thumbnailBitmap = null,
+            streams = listOf(selectedOption)
+        )
+        executeYtDlpDownload(
+            context = context,
+            media = syntheticMedia,
+            selectedOption = selectedOption,
+            advOptions = advOptions,
+            processId = processId,
+            onProgress = onProgress
+        )
+    }
+
     suspend fun executeYtDlpDownload(
         context: Context,
         media: ResolvedSocialMedia,
@@ -527,11 +775,30 @@ object SocialVideoDownloader {
 
                 if (selectedOption.kind == YtDlpFormatKind.AUDIO_ONLY) {
                     addOption("-x")
-                    addOption("--audio-format", selectedOption.audioExtractFormat ?: "mp3")
-                    addOption("--audio-quality", "0")
+                    val convertTarget = selectedOption.audioExtractFormat
+                    if (convertTarget != null) {
+                        addOption("--audio-format", convertTarget)
+                        addOption("--audio-quality", selectedOption.audioQualityArg)
+                    } else {
+                        // Unconverted: giữ nguyên stream âm thanh gốc, không nén lại gây suy hao chất lượng
+                        addOption("--audio-format", "best")
+                        addOption("--audio-quality", "0")
+                    }
                 } else {
-                    if (advOptions.preferH264ForTikTok && selectedOption.kind == YtDlpFormatKind.AUTO_BEST) {
-                        addOption("-S", "vcodec:h264,res,fps,acodec:m4a")
+                    val audioSort = when (advOptions.preferredAudioFormat) {
+                        PreferredAudioFormat.OPUS -> "acodec:opus"
+                        PreferredAudioFormat.M4A -> "acodec:m4a"
+                        PreferredAudioFormat.DEFAULT -> "acodec:m4a"
+                    }
+                    if (selectedOption.kind == YtDlpFormatKind.AUTO_BEST) {
+                        val effectiveCodec = if (!advOptions.preferH264ForTikTok &&
+                            advOptions.preferredVideoCodec == PreferredVideoCodec.COMPATIBILITY_H264
+                        ) {
+                            PreferredVideoCodec.QUALITY_MODERN
+                        } else {
+                            advOptions.preferredVideoCodec
+                        }
+                        addOption("-S", "${effectiveCodec.sortSpec},res,fps,$audioSort")
                     }
                     addOption("--merge-output-format", "mp4")
                     addOption("--remux-video", "mp4")
@@ -544,10 +811,14 @@ object SocialVideoDownloader {
                 }
                 addOption("-N", 8)
 
-                // Nhúng Phụ đề / Ảnh bìa / Metadata nếu bật
+                // Nhúng Phụ đề / Lưu Thumbnail ra Gallery / Metadata
                 if (advOptions.embedSubtitles && selectedOption.kind != YtDlpFormatKind.AUDIO_ONLY) {
                     addOption("--embed-subs")
                     addOption("--sub-langs", "all,-live_chat")
+                }
+                if (advOptions.saveThumbnailToGallery) {
+                    addOption("--write-thumbnail")
+                    addOption("--convert-thumbnails", "jpg")
                 }
                 if (advOptions.embedThumbnailAndMetadata) {
                     addOption("--add-metadata")
@@ -581,7 +852,34 @@ object SocialVideoDownloader {
                 onProgress(pct, etaInSeconds, cleanLine)
             }
 
-            // Tìm file kết quả đầu ra lớn nhất trong workDir (bỏ qua file tạm .part / .ytdl / .aria2)
+            // Nếu người dùng bật "Save thumbnail", lưu ảnh bìa vào Pictures/RecompressBypass
+            val safePlatform = media.platform.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").ifBlank { "media" }
+            val stamp = System.currentTimeMillis() / 1000
+            var savedThumbPath: String? = null
+            if (advOptions.saveThumbnailToGallery) {
+                val thumbFile = workDir.listFiles()
+                    ?.filter { f ->
+                        f.isFile && f.length() > 256L &&
+                                (f.name.endsWith(".jpg", true) ||
+                                        f.name.endsWith(".jpeg", true) ||
+                                        f.name.endsWith(".png", true) ||
+                                        f.name.endsWith(".webp", true))
+                    }
+                    ?.maxByOrNull { it.length() }
+                if (thumbFile != null) {
+                    val tExt = thumbFile.extension.lowercase(Locale.US).ifBlank { "jpg" }
+                    savedThumbPath = runCatching {
+                        saveImageToPublicGallery(
+                            context = context,
+                            sourceFile = thumbFile,
+                            outFileName = "${safePlatform}_thumb_${stamp}.$tExt",
+                            ext = tExt
+                        )
+                    }.getOrNull()
+                }
+            }
+
+            // Tìm file kết quả đầu ra lớn nhất trong workDir (bỏ qua file tạm .part / .ytdl / .aria2 / ảnh bìa / phụ đề)
             val downloadedFiles = workDir.listFiles()
                 ?.filter { f ->
                     f.isFile &&
@@ -589,11 +887,12 @@ object SocialVideoDownloader {
                             !f.name.endsWith(".part") &&
                             !f.name.endsWith(".aria2") &&
                             !f.name.endsWith(".ytdl") &&
-                            !f.name.endsWith(".webp") &&
-                            !f.name.endsWith(".jpg") &&
-                            !f.name.endsWith(".png") &&
-                            !f.name.endsWith(".vtt") &&
-                            !f.name.endsWith(".srt")
+                            !f.name.endsWith(".webp", true) &&
+                            !f.name.endsWith(".jpg", true) &&
+                            !f.name.endsWith(".jpeg", true) &&
+                            !f.name.endsWith(".png", true) &&
+                            !f.name.endsWith(".vtt", true) &&
+                            !f.name.endsWith(".srt", true)
                 }
                 ?.sortedByDescending { it.length() }
                 .orEmpty()
@@ -603,8 +902,7 @@ object SocialVideoDownloader {
 
             val isAudio = selectedOption.kind == YtDlpFormatKind.AUDIO_ONLY
             val ext = primaryFile.extension.lowercase(Locale.US).ifBlank { selectedOption.outputExt }
-            val safePlatform = media.platform.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").ifBlank { "media" }
-            val outFileName = "${safePlatform}_${System.currentTimeMillis() / 1000}.${ext}"
+            val outFileName = "${safePlatform}_${stamp}.${ext}"
 
             val savedPair = saveMediaFileToPublicStorage(
                 context = context,
@@ -622,7 +920,8 @@ object SocialVideoDownloader {
                     galleryUri = savedPair.first,
                     galleryPath = savedPair.second,
                     fileSizeMb = sizeMb,
-                    isAudioOnly = isAudio
+                    isAudioOnly = isAudio,
+                    savedThumbnailPath = savedThumbPath
                 )
             )
         } catch (ce: CancellationException) {
@@ -649,15 +948,18 @@ object SocialVideoDownloader {
         val resolver = context.contentResolver
         val mime = when {
             isAudio && ext == "mp3" -> "audio/mpeg"
+            isAudio && (ext == "opus" || ext == "ogg") -> "audio/ogg"
+            isAudio && ext == "webm" -> "audio/webm"
+            isAudio && ext == "flac" -> "audio/flac"
             isAudio -> "audio/mp4"
             else -> "video/mp4"
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val relDir = if (isAudio) {
-                Environment.DIRECTORY_MUSIC + "/RecompressBypass"
+                Environment.DIRECTORY_MUSIC + "/JxStudio"
             } else {
-                Environment.DIRECTORY_MOVIES + "/RecompressBypass"
+                Environment.DIRECTORY_MOVIES + "/JxStudio"
             }
             val collection = if (isAudio) {
                 MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -693,7 +995,7 @@ object SocialVideoDownloader {
             val basePublic = Environment.getExternalStoragePublicDirectory(
                 if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
             )
-            val targetDir = File(basePublic, "RecompressBypass").apply { mkdirs() }
+            val targetDir = File(basePublic, "JxStudio").apply { mkdirs() }
             val destFile = File(targetDir, outFileName)
             sourceFile.copyTo(destFile, overwrite = true)
             MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mime), null)
@@ -703,7 +1005,57 @@ object SocialVideoDownloader {
                 destFile
             )
             val folderLabel = if (isAudio) "Music" else "Movies"
-            return Pair(uri, "$folderLabel/RecompressBypass/$outFileName")
+            return Pair(uri, "$folderLabel/JxStudio/$outFileName")
+        }
+    }
+
+    private fun saveImageToPublicGallery(
+        context: Context,
+        sourceFile: File,
+        outFileName: String,
+        ext: String
+    ): String {
+        val resolver = context.contentResolver
+        val mime = when (ext) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> "image/jpeg"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val relDir = Environment.DIRECTORY_PICTURES + "/JxStudio"
+            val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, outFileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val itemUri = resolver.insert(collection, values)
+                ?: throw IllegalStateException("Cannot create MediaStore image entry.")
+            try {
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    sourceFile.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("Cannot open image output stream.")
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(itemUri, values, null, null)
+                return "$relDir/$outFileName"
+            } catch (e: Throwable) {
+                try {
+                    resolver.delete(itemUri, null, null)
+                } catch (_: Exception) {
+                }
+                throw e
+            }
+        } else {
+            val targetDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "JxStudio"
+            ).apply { mkdirs() }
+            val destFile = File(targetDir, outFileName)
+            sourceFile.copyTo(destFile, overwrite = true)
+            MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mime), null)
+            return "Pictures/JxStudio/$outFileName"
         }
     }
 

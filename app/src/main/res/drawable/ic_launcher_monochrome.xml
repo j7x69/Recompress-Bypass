@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pure single-color monochrome icon (transparent background, zero glow/gradient, strictly centered in 66dp Safe Zone) for Android Themed Icons & Samsung Good Lock Theme Park -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Row 1: left primary bar + right track stub (clean knockout gap around J stem) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31.91,32.44 L58.75,32.44 A2.91,2.91 0 0,1 58.75,38.26 L31.91,38.26 A2.91,2.91 0 0,1 31.91,32.44 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M72.89,32.44 L76.09,32.44 A2.91,2.91 0 0,1 76.09,38.26 L72.89,38.26 Z" />
+
+    <!-- Row 2: left track bar + middle track bar + right track stub -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31.91,41.77 L44.81,41.77 A2.91,2.91 0 0,1 44.81,47.59 L31.91,47.59 A2.91,2.91 0 0,1 31.91,41.77 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M53.10,41.77 L62.41,41.77 L62.41,47.59 L53.10,47.59 A2.91,2.91 0 0,1 53.10,41.77 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M72.89,41.77 L76.09,41.77 A2.91,2.91 0 0,1 76.09,47.59 L72.89,47.59 Z" />
+
+    <!-- Row 3: signature accent bar (flat monochrome, zero glow) + right track stub -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31.91,51.09 L58.03,51.09 A2.91,2.91 0 0,1 58.03,56.91 L31.91,56.91 A2.91,2.91 0 0,1 31.91,51.09 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M72.89,51.09 L76.09,51.09 A2.91,2.91 0 0,1 76.09,56.91 L72.89,56.91 Z" />
+
+    <!-- Row 4: left stub (knocked out from crescent) + right stub (knocked out from J elbow) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31.91,60.41 L35.12,60.41 L35.77,66.23 L31.91,66.23 A2.91,2.91 0 0,1 31.91,60.41 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M71.36,60.41 L76.09,60.41 A2.91,2.91 0 0,1 76.09,66.23 L68.67,66.23 C69.87,64.61 70.83,62.62 71.36,60.41 Z" />
+
+    <!-- Row 5: left stub + right stub (cleanly separated from bottom crescent arc) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31.91,69.74 L38.55,69.74 C39.66,71.93 41.15,73.91 42.95,75.56 L31.91,75.56 A2.91,2.91 0 0,1 31.91,69.74 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M69.41,69.74 L76.09,69.74 A2.91,2.91 0 0,1 76.09,75.56 L65.01,75.56 C66.82,73.91 68.30,71.93 69.41,69.74 Z" />
+
+    <!-- Hero J stem + smooth rounded horizontal inner hook -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M67.59,32.44 A3.40,3.40 0 0,1 70.99,35.84 L70.99,56.04 C70.99,61.92 66.35,66.23 60.42,66.23 L54.16,66.23 A2.91,2.91 0 0,1 54.16,60.41 L60.33,60.41 C62.55,60.41 64.18,58.73 64.18,56.36 L64.18,35.84 A3.40,3.40 0 0,1 67.59,32.44 Z" />
+
+    <!-- Hero sweeping bottom crescent arc -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36.84,60.41 L44.20,60.41 C45.22,60.41 45.96,61.04 46.36,62.11 C47.82,66.28 50.78,69.62 55.51,69.62 L67.05,69.62 C64.27,73.28 59.45,75.56 53.98,75.56 C44.90,75.56 37.72,68.92 36.84,60.41 Z" />
+
+</vector>

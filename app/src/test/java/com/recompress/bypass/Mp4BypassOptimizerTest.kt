@@ -65,12 +65,14 @@ class Mp4BypassOptimizerTest {
         val enStrings = AppStrings.forLanguage(AppLanguage.EN)
         val viStrings = AppStrings.forLanguage(AppLanguage.VI)
 
+        assertEquals("JxStudio", enStrings.appTitle)
+        assertEquals("JxStudio", viStrings.appTitle)
         assertEquals("Lossless MP4 · TikTok", enStrings.appSubtitle)
         assertEquals("MP4 nguyên bản · TikTok", viStrings.appSubtitle)
         assertTrue(enStrings.tips.isNotEmpty())
         assertTrue(viStrings.tips.isNotEmpty())
-        assertEquals(5, enStrings.tips.size)
-        assertEquals(5, viStrings.tips.size)
+        assertEquals(6, enStrings.tips.size)
+        assertEquals(6, viStrings.tips.size)
 
         // Ensure no tips or strings mention "anti-haze" or "hazard"
         for (tip in enStrings.tips) {
@@ -162,18 +164,60 @@ class Mp4BypassOptimizerTest {
 
     @Test
     fun testUpdateManagerDownloadUrlSecurity() {
-        val githubReleaseUrl =
-            "https://github.com/j7x69/Recompress-Bypass/releases/download/v1.2.5/RecompressBypass-debug.apk"
+        val jxStudioReleaseUrl =
+            "https://github.com/j7x69/JxStudio/releases/download/v1.3.2/JxStudio-v1.3.2-release.apk"
+        val legacyReleaseUrl =
+            "https://github.com/j7x69/Recompress-Bypass/releases/download/v1.3.1/RecompressBypass-v1.3.1-release.apk"
         val cdnRedirectUrl = "https://release-assets.githubusercontent.com/github-production-release-asset/123/file.apk"
         val objectsCdnUrl = "https://objects.githubusercontent.com/github-production-release-asset/123/file.apk"
         val fakeRepoUrl = "https://github.com/hacker/Recompress-Bypass/releases/download/v1.0.8.1/RecompressBypass-debug.apk"
+        val fakeNewRepoUrl = "https://github.com/hacker/JxStudio/releases/download/v1.3.2/JxStudio-release.apk"
         val maliciousUrl = "https://malicious-site.com/apk/virus.apk"
 
-        assertTrue(UpdateManager.isValidDownloadUrl(githubReleaseUrl))
+        assertTrue(UpdateManager.isValidDownloadUrl(jxStudioReleaseUrl))
+        assertTrue(UpdateManager.isValidDownloadUrl(legacyReleaseUrl))
         assertTrue(UpdateManager.isValidDownloadUrl(cdnRedirectUrl))
         assertTrue(UpdateManager.isValidDownloadUrl(objectsCdnUrl))
         assertFalse(UpdateManager.isValidDownloadUrl(fakeRepoUrl))
+        assertFalse(UpdateManager.isValidDownloadUrl(fakeNewRepoUrl))
         assertFalse(UpdateManager.isValidDownloadUrl(maliciousUrl))
+    }
+
+    @Test
+    fun testUpdateManagerSelectBestApkAsset() {
+        // When both debug and release APKs exist (alphabetically debug comes first), must prefer release APK
+        val mixedAssets = listOf(
+            UpdateManager.ApkAssetCandidate(
+                name = "JxStudio-v1.3.2-debug.apk",
+                downloadUrl = "https://github.com/j7x69/JxStudio/releases/download/v1.3.2/JxStudio-v1.3.2-debug.apk",
+                sizeBytes = 28000000L
+            ),
+            UpdateManager.ApkAssetCandidate(
+                name = "JxStudio-v1.3.2-release.apk",
+                downloadUrl = "https://github.com/j7x69/JxStudio/releases/download/v1.3.2/JxStudio-v1.3.2-release.apk",
+                sizeBytes = 14500000L
+            )
+        )
+        val picked = UpdateManager.selectBestApkAssetFromCandidates(mixedAssets)
+        assertEquals(
+            "https://github.com/j7x69/JxStudio/releases/download/v1.3.2/JxStudio-v1.3.2-release.apk",
+            picked?.first
+        )
+        assertEquals(14500000L, picked?.second)
+
+        // Single arbitrary .apk asset (including legacy RecompressBypass naming) must still be selected
+        val singleAsset = listOf(
+            UpdateManager.ApkAssetCandidate(
+                name = "RecompressBypass-v1.3.1.apk",
+                downloadUrl = "https://github.com/j7x69/Recompress-Bypass/releases/download/v1.3.1/RecompressBypass-v1.3.1.apk",
+                sizeBytes = 14300000L
+            )
+        )
+        val pickedLegacy = UpdateManager.selectBestApkAssetFromCandidates(singleAsset)
+        assertEquals(
+            "https://github.com/j7x69/Recompress-Bypass/releases/download/v1.3.1/RecompressBypass-v1.3.1.apk",
+            pickedLegacy?.first
+        )
     }
 
     @Test

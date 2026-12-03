@@ -475,7 +475,7 @@ object VideoCompressor {
     }
 
     /**
-     * Save a standalone compressed video to Movies/RecompressBypass in Gallery.
+     * Save a standalone compressed video to Movies/JxStudio in Gallery.
      * Note: Standalone compressed videos are intentionally NOT added to Recent Projects history.
      */
     suspend fun saveCompressedToGallery(
@@ -498,7 +498,7 @@ object VideoCompressor {
             put(MediaStore.Video.Media.DISPLAY_NAME, outFileName)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/RecompressBypass")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/JxStudio")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
         }
@@ -525,7 +525,7 @@ object VideoCompressor {
                 values.put(MediaStore.Video.Media.IS_PENDING, 0)
                 resolver.update(itemUri, values, null, null)
             }
-            Pair(itemUri, "Movies/RecompressBypass/$outFileName")
+            Pair(itemUri, "Movies/JxStudio/$outFileName")
         } catch (e: Throwable) {
             try {
                 resolver.delete(itemUri, null, null)

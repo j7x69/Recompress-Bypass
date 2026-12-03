@@ -746,11 +746,12 @@ fun VideoCompressDialog(
                             colors = ButtonDefaults.textButtonColors(
                                 containerColor = appColors.dialogSurfaceElevated,
                                 contentColor = appColors.textPrimary
-                            )
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(strings.historyPlayVideo, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(strings.historyPlayVideo, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
 
                         Button(
@@ -762,13 +763,16 @@ fun VideoCompressDialog(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = appColors.primaryCtaBg,
                                 contentColor = appColors.primaryCtaContent
-                            )
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                         ) {
                             Text(
                                 text = strings.compressOptimizeNowBtn,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     } else {

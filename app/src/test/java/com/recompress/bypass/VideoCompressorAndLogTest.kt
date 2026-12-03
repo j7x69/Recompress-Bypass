@@ -104,6 +104,55 @@ class VideoCompressorAndLogTest {
     }
 
     @Test
+    fun socialVideoDownloader_quickAutoPresets_audioFormatsBitratesAndVideoQualityCaps() {
+        // Audio unconverted OPUS @ 192K preserves original stream (audioExtractFormat == null)
+        val opus192 = SocialVideoDownloader.buildQuickAutoPreset(
+            isAudioOnly = true,
+            preferredAudioFormat = PreferredAudioFormat.OPUS,
+            audioQualityCap = AudioQualityCap.KBPS_192,
+            audioConvertFormat = AudioConvertFormat.UNCONVERTED
+        )
+        assertEquals(YtDlpFormatKind.AUDIO_ONLY, opus192.kind)
+        assertNull(opus192.audioExtractFormat)
+        assertEquals("192K", opus192.audioQualityArg)
+        assertTrue(opus192.formatSelector.contains("opus"))
+        assertTrue(opus192.formatSelector.contains("abr<=192"))
+
+        // Audio converted to MP3 @ 128K
+        val mp3_128 = SocialVideoDownloader.buildQuickAutoPreset(
+            isAudioOnly = true,
+            preferredAudioFormat = PreferredAudioFormat.M4A,
+            audioQualityCap = AudioQualityCap.KBPS_128,
+            audioConvertFormat = AudioConvertFormat.MP3
+        )
+        assertEquals("mp3", mp3_128.audioExtractFormat)
+        assertEquals("mp3", mp3_128.outputExt)
+        assertEquals("128K", mp3_128.audioQualityArg)
+
+        // Video quality cap 1080p with M4A preferred audio
+        val vid1080 = SocialVideoDownloader.buildQuickAutoPreset(
+            isAudioOnly = false,
+            videoQualityCap = VideoQualityCap.P1080,
+            preferredAudioFormat = PreferredAudioFormat.M4A
+        )
+        assertTrue(vid1080.formatSelector.contains("height<=1120"))
+        assertTrue(vid1080.formatSelector.contains("ba[ext=m4a]"))
+
+        // Video lowest quality
+        val vidLowest = SocialVideoDownloader.buildQuickAutoPreset(
+            isAudioOnly = false,
+            videoQualityCap = VideoQualityCap.LOWEST
+        )
+        assertEquals("wv*+wa/w", vidLowest.formatSelector)
+
+        // Real-world share texts from Facebook / TikTok / YouTube
+        val fbShare = "Xem video này trên Facebook https://www.facebook.com/share/r/1A2B3C4D5E/!"
+        assertEquals("https://www.facebook.com/share/r/1A2B3C4D5E/", SocialVideoDownloader.extractFirstUrl(fbShare))
+        val ytShare = "Amazing edit https://youtu.be/dQw4w9WgXcQ?si=abc123"
+        assertEquals("https://youtu.be/dQw4w9WgXcQ?si=abc123", SocialVideoDownloader.extractFirstUrl(ytShare))
+    }
+
+    @Test
     fun remoteNotice_versionSuppression_hidesStaleUpdateBannerWhenAlreadyUpToDate() {
         val v125Notice = RemoteNotice(
             active = true,

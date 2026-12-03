@@ -68,8 +68,8 @@ object DiscordWebhookManager {
             val safeSummary = if (errorSummary.length > 500) errorSummary.take(500) + "..." else errorSummary
 
             val payload = JSONObject().apply {
-                put("username", "RecompressBypass CrashBot")
-                put("avatar_url", "https://raw.githubusercontent.com/j7x69/Recompress-Bypass/main/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png")
+                put("username", "JxStudio CrashBot")
+                put("avatar_url", "https://raw.githubusercontent.com/j7x69/JxStudio/main/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png")
                 put(
                     "content",
                     "🚨 **Báo cáo sự cố $operationTag** - Thiết bị `$deviceModel`"
@@ -116,7 +116,7 @@ object DiscordWebhookManager {
                     put("footer", JSONObject().apply {
                         put(
                             "text",
-                            "RecompressBypass v$appVersion • Full Technical Diagnostic Report"
+                            "JxStudio v$appVersion • Full Technical Diagnostic Report"
                         )
                     })
                 }
@@ -131,7 +131,7 @@ object DiscordWebhookManager {
                 readTimeout = 10000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("User-Agent", "RecompressBypass-Android/v$appVersion")
+                setRequestProperty("User-Agent", "JxStudio-Android/v$appVersion")
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->

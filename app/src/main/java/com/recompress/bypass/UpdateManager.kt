@@ -22,7 +22,8 @@ data class AppUpdateInfo(
     val changelog: String,
     val apkDownloadUrl: String,
     val apkSizeMb: String,
-    val hasUpdate: Boolean
+    val hasUpdate: Boolean,
+    val releasePageUrl: String = UpdateManager.GITHUB_RELEASES_URL
 ) {
     fun getLocalizedChangelog(lang: AppLanguage): String {
         val raw = changelog.trim()
@@ -35,8 +36,12 @@ data class AppUpdateInfo(
 
 object UpdateManager {
 
-    private const val GITHUB_API_RELEASES = "https://api.github.com/repos/j7x69/Recompress-Bypass/releases"
-    const val GITHUB_RELEASES_URL = "https://github.com/j7x69/Recompress-Bypass/releases"
+    private const val PRIMARY_REPO_SLUG = "j7x69/JxStudio"
+    private const val LEGACY_REPO_SLUG = "j7x69/Recompress-Bypass"
+    private val REPO_SLUGS = listOf(PRIMARY_REPO_SLUG, LEGACY_REPO_SLUG)
+
+    const val GITHUB_REPO_URL = "https://github.com/$PRIMARY_REPO_SLUG"
+    const val GITHUB_RELEASES_URL = "https://github.com/$PRIMARY_REPO_SLUG/releases"
 
     fun getAppVersion(context: Context): String {
         return try {
@@ -49,31 +54,124 @@ object UpdateManager {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            packageInfo.versionName ?: "1.3.1"
+            packageInfo.versionName ?: "1.3.6"
         } catch (_: Exception) {
-            "1.3.1"
+            "1.3.6"
         }
     }
 
     suspend fun checkUpdate(context: Context): AppUpdateInfo? = checkUpdate(getAppVersion(context))
 
+    private fun fetchReleasesJson(initialUrl: String): String? {
+        var currentUrl = initialUrl
+        var redirects = 0
+        while (redirects <= 4) {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL(currentUrl)
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10000
+                    readTimeout = 10000
+                    instanceFollowRedirects = false
+                    setRequestProperty("Accept", "application/vnd.github.v3+json")
+                    setRequestProperty("User-Agent", "JxStudio-Android")
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank()) return null
+                    currentUrl = if (location.startsWith("http", ignoreCase = true)) {
+                        location
+                    } else {
+                        URL(url, location).toString()
+                    }
+                    redirects++
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    conn.disconnect()
+                    return null
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                return body
+            } catch (_: Exception) {
+                conn?.disconnect()
+                return null
+            }
+        }
+        return null
+    }
+
+    internal data class ApkAssetCandidate(
+        val name: String,
+        val downloadUrl: String,
+        val sizeBytes: Long
+    )
+
+    /**
+     * Chọn file .apk tối ưu nhất từ danh sách assets của GitHub Release.
+     * - Không phụ thuộc tiền tố tên app (hỗ trợ cả JxStudio-*.apk lẫn RecompressBypass-*.apk).
+     * - Ưu tiên bản release trước, sau đó bất kỳ bản non-debug nào, cuối cùng fallback file .apk đầu tiên.
+     */
+    internal fun selectBestApkAssetFromCandidates(candidates: List<ApkAssetCandidate>): Pair<String, Long>? {
+        var releaseCandidate: Pair<String, Long>? = null
+        var nonDebugCandidate: Pair<String, Long>? = null
+        var firstApkCandidate: Pair<String, Long>? = null
+
+        for (asset in candidates) {
+            val isApk = asset.name.endsWith(".apk", ignoreCase = true) ||
+                asset.downloadUrl.endsWith(".apk", ignoreCase = true)
+            if (!isApk || asset.downloadUrl.isBlank()) continue
+
+            val pair = Pair(asset.downloadUrl, asset.sizeBytes)
+            val lowerName = asset.name.lowercase(Locale.US)
+
+            if (firstApkCandidate == null) firstApkCandidate = pair
+            if (nonDebugCandidate == null && !lowerName.contains("debug")) {
+                nonDebugCandidate = pair
+            }
+            if (releaseCandidate == null && lowerName.contains("release") && !lowerName.contains("debug")) {
+                releaseCandidate = pair
+            }
+        }
+
+        return releaseCandidate ?: nonDebugCandidate ?: firstApkCandidate
+    }
+
+    internal fun selectBestApkAsset(assets: JSONArray): Pair<String, Long>? {
+        val candidates = ArrayList<ApkAssetCandidate>(assets.length())
+        for (i in 0 until assets.length()) {
+            val asset = assets.getJSONObject(i)
+            candidates.add(
+                ApkAssetCandidate(
+                    name = asset.optString("name", ""),
+                    downloadUrl = asset.optString("browser_download_url", ""),
+                    sizeBytes = asset.optLong("size", 0L)
+                )
+            )
+        }
+        return selectBestApkAssetFromCandidates(candidates)
+    }
+
     suspend fun checkUpdate(currentVersion: String): AppUpdateInfo? = withContext(Dispatchers.IO) {
         try {
-            val url = URL(GITHUB_API_RELEASES)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10000
-                readTimeout = 10000
-                setRequestProperty("Accept", "application/vnd.github.v3+json")
-                setRequestProperty("User-Agent", "RecompressBypass-Android")
+            // Thử repo mới (j7x69/JxStudio) trước, tự fallback sang repo cũ (j7x69/Recompress-Bypass)
+            // để hoạt động liền mạch trước, trong và sau khi đổi tên repo trên GitHub.
+            var releases: JSONArray? = null
+            for (slug in REPO_SLUGS) {
+                val jsonStr = fetchReleasesJson("https://api.github.com/repos/$slug/releases")
+                if (!jsonStr.isNullOrBlank()) {
+                    val parsed = JSONArray(jsonStr)
+                    if (parsed.length() > 0) {
+                        releases = parsed
+                        break
+                    }
+                }
             }
-
-            if (conn.responseCode != 200) {
-                return@withContext null
-            }
-
-            val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
-            val releases = JSONArray(jsonStr)
+            if (releases == null) return@withContext null
 
             var selectedRelease: JSONObject? = null
             var apkUrl: String? = null
@@ -82,18 +180,13 @@ object UpdateManager {
             for (r in 0 until releases.length()) {
                 val rel = releases.getJSONObject(r)
                 val assets = rel.optJSONArray("assets") ?: continue
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    val assetName = asset.optString("name", "")
-                    val downloadUrl = asset.optString("browser_download_url", "")
-                    if (assetName.endsWith(".apk", ignoreCase = true) || downloadUrl.endsWith(".apk", ignoreCase = true)) {
-                        selectedRelease = rel
-                        apkUrl = downloadUrl
-                        apkSizeBytes = asset.optLong("size", 0L)
-                        break
-                    }
+                val bestAsset = selectBestApkAsset(assets)
+                if (bestAsset != null) {
+                    selectedRelease = rel
+                    apkUrl = bestAsset.first
+                    apkSizeBytes = bestAsset.second
+                    break
                 }
-                if (selectedRelease != null) break
             }
 
             if (selectedRelease == null || apkUrl.isNullOrBlank()) {
@@ -103,6 +196,7 @@ object UpdateManager {
             val tagName = selectedRelease.optString("tag_name", "").trim()
             val releaseName = selectedRelease.optString("name", tagName).ifBlank { tagName }
             val changelog = selectedRelease.optString("body", "Không có ghi chú phát hành.")
+            val releasePageUrl = selectedRelease.optString("html_url", "").ifBlank { GITHUB_RELEASES_URL }
             val apkSizeMb = String.format(Locale.US, "%.2f MB", apkSizeBytes / (1024.0 * 1024.0))
             val hasUpdate = isNewer(currentVersion, tagName)
 
@@ -112,7 +206,8 @@ object UpdateManager {
                 changelog = changelog,
                 apkDownloadUrl = apkUrl,
                 apkSizeMb = apkSizeMb,
-                hasUpdate = hasUpdate
+                hasUpdate = hasUpdate,
+                releasePageUrl = releasePageUrl
             )
         } catch (_: Exception) {
             null
@@ -163,9 +258,13 @@ object UpdateManager {
             val path = url.path ?: ""
             if (protocol != "https") return false
 
-            (host == "github.com" && path.startsWith("/j7x69/Recompress-Bypass/releases/download/")) ||
-                    host.endsWith(".githubusercontent.com") ||
-                    host == "githubusercontent.com"
+            val lowerPath = path.lowercase(Locale.US)
+            (host == "github.com" && (
+                lowerPath.startsWith("/j7x69/jxstudio/releases/download/") ||
+                lowerPath.startsWith("/j7x69/recompress-bypass/releases/download/")
+            )) ||
+                host.endsWith(".githubusercontent.com") ||
+                host == "githubusercontent.com"
         } catch (_: Exception) {
             false
         }
@@ -268,7 +367,7 @@ object UpdateManager {
                     connectTimeout = 15000
                     readTimeout = 30000
                     instanceFollowRedirects = false // Tự điều hướng thủ công để vượt qua cross-domain redirect của Android
-                    setRequestProperty("User-Agent", "RecompressBypass-Android")
+                    setRequestProperty("User-Agent", "JxStudio-Android")
                 }
 
                 val responseCode = conn.responseCode
@@ -298,7 +397,7 @@ object UpdateManager {
             val currentConn = conn ?: return@withContext null
             val totalBytes = currentConn.contentLength.toLong()
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val apkFile = File(updatesDir, "RecompressBypass_Update.apk")
+            val apkFile = File(updatesDir, "JxStudio_Update.apk")
             if (apkFile.exists()) apkFile.delete()
 
             currentConn.inputStream.use { input ->

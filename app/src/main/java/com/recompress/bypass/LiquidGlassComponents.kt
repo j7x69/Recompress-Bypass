@@ -285,19 +285,19 @@ fun LiquidBottomTabBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 10.dp),
+            .padding(horizontal = 44.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         BoxWithConstraints(
             modifier = Modifier
+                .widthIn(max = 284.dp)
                 .fillMaxWidth()
-                .widthIn(max = 400.dp)
-                .height(64.dp)
+                .height(60.dp)
                 .frostedGlassBarSurface(
                     backdrop = backdrop,
                     enabled = liquidEnabled,
                     blurStrength = blurStrength,
-                    cornerRadius = 32.dp,
+                    cornerRadius = 30.dp,
                     baseColor = Color(0xFF0B0E17),
                     accentColor = appColors.accent
                 )
